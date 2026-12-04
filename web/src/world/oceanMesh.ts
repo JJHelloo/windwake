@@ -3,30 +3,45 @@ import { PALETTE, SUN_DIRECTION } from '../core/palette';
 import { OCEAN_CONFIG } from './oceanConfig';
 import type { OceanWaveSampler } from './oceanSampler';
 
+/**
+ * Overhauled Wind-Waker-inspired Stylized Gerstner Ocean:
+ * - Rich saturated azure -> cerulean -> turquoise 3-band cel water
+ * - Delicate animated swirling white wave curls & selective crest whitecaps (no chunky polygonal webbing!)
+ * - Crisp animated white shoreline surf rings around all islands passed via uIslandCoasts[4]
+ */
 export class InfiniteOceanMesh {
   public readonly mesh: THREE.Mesh;
   private readonly material: THREE.ShaderMaterial;
   private readonly snapStep = OCEAN_CONFIG.innerCellSize;
 
-  constructor(private readonly sampler: OceanWaveSampler) {
+  constructor(
+    private readonly sampler: OceanWaveSampler,
+    islandCoasts: THREE.Vector4[] = [],
+  ) {
     const geometry = buildTieredOceanGeometry(
       OCEAN_CONFIG.gridResolution,
       OCEAN_CONFIG.innerCellSize,
       OCEAN_CONFIG.horizonExtent,
     );
 
+    const coasts: THREE.Vector4[] = [];
+    for (let i = 0; i < 4; i++) {
+      coasts.push(islandCoasts[i] ? islandCoasts[i].clone() : new THREE.Vector4(9999, 9999, 1, 0));
+    }
+
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         uWaveA: { value: this.sampler.waveAUniforms },
         uWaveB: { value: this.sampler.waveBUniforms },
+        uIslandCoasts: { value: coasts },
         uTime: { value: 0 },
         uSunDir: { value: SUN_DIRECTION.clone() },
-        uDeepColor: { value: PALETTE.oceanDeep },
-        uMidColor: { value: PALETTE.oceanMid },
-        uShallowColor: { value: PALETTE.oceanShallow },
-        uFoamColor: { value: PALETTE.oceanFoam },
-        uSpecColor: { value: PALETTE.sunWarm },
-        uFogColor: { value: PALETTE.fogTint },
+        uDeepColor: { value: new THREE.Color('#0E5EC2') },
+        uMidColor: { value: new THREE.Color('#1892E3') },
+        uShallowColor: { value: new THREE.Color('#2EE0D2') },
+        uFoamColor: { value: PALETTE.oceanFoam.clone() },
+        uSpecColor: { value: PALETTE.sunWarm.clone() },
+        uFogColor: { value: PALETTE.fogTint.clone() },
         uFogNear: { value: OCEAN_CONFIG.fogNear },
         uFogFar: { value: OCEAN_CONFIG.fogFar },
       },
@@ -95,6 +110,7 @@ export class InfiniteOceanMesh {
       `,
       fragmentShader: /* glsl */ `
         uniform float uTime;
+        uniform vec4 uIslandCoasts[4]; // (centerX, centerZ, coastRadius, seed)
         uniform vec3 uSunDir;
         uniform vec3 uDeepColor;
         uniform vec3 uMidColor;
@@ -109,32 +125,20 @@ export class InfiniteOceanMesh {
         varying vec3 vNormalWS;
         varying float vCrest;
 
-        vec2 hash22(vec2 p) {
-          p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-          return fract(sin(p) * 43758.5453123);
+        // Smooth value noise for painterly Wind-Waker wave curls
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
         }
 
-        float voronoiEdge(vec2 uv) {
-          vec2 n = floor(uv);
-          vec2 f = fract(uv);
-          float md = 8.0;
-          float sd = 8.0;
-          for (int y = -1; y <= 1; y++) {
-            for (int x = -1; x <= 1; x++) {
-              vec2 g = vec2(float(x), float(y));
-              vec2 o = hash22(n + g);
-              o = 0.5 + 0.42 * sin(uTime * 0.9 + 6.2831 * o);
-              vec2 r = g + o - f;
-              float d = dot(r, r);
-              if (d < md) {
-                sd = md;
-                md = d;
-              } else if (d < sd) {
-                sd = d;
-              }
-            }
-          }
-          return 1.0 - clamp((sqrt(sd) - sqrt(md)) * 2.2, 0.0, 1.0);
+        float valueNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float a = hash(i);
+          float b = hash(i + vec2(1.0, 0.0));
+          float c = hash(i + vec2(0.0, 1.0));
+          float d = hash(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
         }
 
         void main() {
@@ -142,38 +146,61 @@ export class InfiniteOceanMesh {
           vec3 v = normalize(cameraPosition - vPosWS);
           vec3 l = normalize(uSunDir);
 
+          // Check proximity to any island coast for turquoise shallows & animated surf rings!
+          float minShoreDist = 999.0;
+          for (int i = 0; i < 4; i++) {
+            vec2 d = vPosWS.xz - uIslandCoasts[i].xy;
+            float ang = atan(d.y, d.x);
+            float seed = uIslandCoasts[i].w;
+            float coastR = uIslandCoasts[i].z * (1.0 + 0.09 * sin(ang * 3.0 + seed) + 0.04 * cos(ang * 5.0 - seed * 1.7));
+            float shoreDist = length(d) - coastR;
+            minShoreDist = min(minShoreDist, shoreDist);
+          }
+
+          float shallowFactor = 1.0 - smoothstep(0.0, 22.0, minShoreDist);
+
+          // Vibrant stepped 3-band Wind Waker ocean shading
           float ndotl = clamp(dot(n, l) * 0.5 + 0.5, 0.0, 1.0);
           float heightSig = clamp(vPosWS.y * 0.45 + 0.48, 0.0, 1.0);
-          float fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.5);
-
           float metric = clamp(ndotl * 0.55 + heightSig * 0.45, 0.0, 1.0);
-          float bandMid = smoothstep(0.42, 0.46, metric);
-          float bandShallow = smoothstep(0.70, 0.74, metric + fresnel * 0.20);
+
+          float bandMid = smoothstep(0.38, 0.43, metric);
+          float bandHigh = smoothstep(0.74, 0.79, metric);
 
           vec3 col = mix(uDeepColor, uMidColor, bandMid);
-          col = mix(col, uShallowColor, bandShallow);
+          col = mix(col, mix(uMidColor, uShallowColor, 0.55), bandHigh);
+          // Vibrant tropical turquoise shallows around every island beach!
+          col = mix(col, uShallowColor, smoothstep(0.18, 0.72, shallowFactor));
 
-          // Animated Wind-Waker stylized cellular surface webbing + bold crest whitecaps
+          // Delicate stylized Wind-Waker white foam wave curls (fine & crisp, never blobby!)
           float dist = length(vPosWS.xz - cameraPosition.xz);
-          float patternFade = 1.0 - smoothstep(130.0, 340.0, dist);
+          float detailFade = 1.0 - smoothstep(95.0, 260.0, dist);
 
-          vec2 uvA = vPosWS.xz * 0.092 + vec2(0.38, 0.24) * (uTime * 0.36);
-          vec2 uvB = vPosWS.xz * 0.048 - vec2(0.18, 0.31) * (uTime * 0.25);
-          float cellsA = voronoiEdge(uvA);
-          float cellsB = voronoiEdge(uvB);
+          vec2 flowA = vPosWS.xz * 0.16 + vec2(0.45, 0.25) * uTime * 0.65;
+          vec2 flowB = vPosWS.xz * 0.27 - vec2(0.22, 0.42) * uTime * 0.48;
+          float nA = valueNoise(flowA + vec2(sin(flowB.y * 1.7) * 0.45, cos(flowB.x * 1.5) * 0.45));
+          float nB = valueNoise(flowB);
 
-          float surfaceRings = smoothstep(0.80, 0.84, cellsA) * 0.36 * patternFade;
-          float crestNoise = cellsA * 0.65 + cellsB * 0.35;
-          float crestFade = 1.0 - smoothstep(140.0, 310.0, dist);
-          float crestFoam = smoothstep(0.60, 0.68, vCrest + crestNoise * 0.22) * 0.90 * crestFade;
+          // Thin graceful white water contour lines
+          float curlLine = smoothstep(0.038, 0.012, abs(nA - 0.52)) * 0.34 * detailFade;
 
-          col = mix(col, uFoamColor, clamp(max(surfaceRings, crestFoam), 0.0, 1.0));
+          // Selective crisp whitecaps only on true wave peaks
+          float crestMask = smoothstep(0.66, 0.74, vCrest + nB * 0.22) * 0.88 * detailFade;
 
-          // Crisp stepped sun specular glint
+          // Animated rhythmic white surf foam rings lapping against island shores!
+          float surfWave = sin(minShoreDist * 1.15 - uTime * 2.8 + nA * 2.2);
+          float surfRing = smoothstep(0.68, 0.84, surfWave) * (1.0 - smoothstep(0.0, 10.5, minShoreDist)) * step(-2.0, minShoreDist);
+          float innerSurf = (1.0 - smoothstep(-0.5, 2.2, minShoreDist)) * 0.92;
+          float shoreFoam = clamp(max(surfRing * 0.85, innerSurf), 0.0, 1.0);
+
+          float totalFoam = clamp(max(max(curlLine, crestMask), shoreFoam), 0.0, 1.0);
+          col = mix(col, uFoamColor, totalFoam);
+
+          // Crisp sunlit sparkle glints
           vec3 h = normalize(l + v);
-          float spec = pow(max(dot(n, h), 0.0), 48.0);
+          float spec = pow(max(dot(n, h), 0.0), 56.0);
           float specBand = smoothstep(0.955, 0.972, spec);
-          col += uSpecColor * specBand * 0.55;
+          col += uSpecColor * specBand * 0.52;
 
           float fogT = smoothstep(uFogNear, uFogFar, length(cameraPosition - vPosWS));
           col = mix(col, uFogColor, fogT);
@@ -185,6 +212,14 @@ export class InfiniteOceanMesh {
 
     this.mesh = new THREE.Mesh(geometry, this.material);
     this.mesh.frustumCulled = false;
+  }
+
+  setIslandCoasts(coasts: THREE.Vector4[]): void {
+    const arr = this.material.uniforms.uIslandCoasts.value as THREE.Vector4[];
+    for (let i = 0; i < 4; i++) {
+      if (coasts[i]) arr[i].copy(coasts[i]);
+      else arr[i].set(9999, 9999, 1, 0);
+    }
   }
 
   update(time: number, followPos: THREE.Vector3, sunDir?: THREE.Vector3, sunColor?: THREE.Color, fogColor?: THREE.Color): void {

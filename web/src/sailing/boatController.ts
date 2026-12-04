@@ -211,25 +211,26 @@ export class BoatController {
     const latSpeed = this.velocity.x * this.tmpRight.x + this.velocity.z * this.tmpRight.z;
 
     if (currentlyInWater) {
-      const trimFactor = input.throttle >= -0.05
-        ? THREE.MathUtils.lerp(0.78, 1.10, Math.max(0, input.throttle))
-        : 0;
+      // Responsive player throttle: W unfurls sail to full power; neutral coasts gently; S brakes cleanly to a full stop/reverse!
       let topSpeed = (this.isSurging
         ? BOAT_CONFIG.surgeTopSpeed
-        : BOAT_CONFIG.baseTopSpeed * Math.max(0.34, this.lastWindEval.efficiency)) * upgradeBoost;
-      topSpeed *= THREE.MathUtils.lerp(0.88, 1.14, this.wind.intensityNorm);
+        : BOAT_CONFIG.baseTopSpeed * Math.max(0.40, this.lastWindEval.efficiency)) * upgradeBoost;
+      topSpeed *= THREE.MathUtils.lerp(0.90, 1.12, this.wind.intensityNorm);
 
       let fwdAccel = 0;
-      if (trimFactor > 0) {
-        let accel = BOAT_CONFIG.sailAccelForce * this.lastWindEval.efficiency * trimFactor;
-        if (this.isSurging) accel *= 1.85;
+      if (this.isSurging || input.throttle > 0.05) {
+        let accel = BOAT_CONFIG.sailAccelForce * Math.max(0.5, this.lastWindEval.efficiency);
+        if (this.isSurging) accel *= 1.9;
         const room = Math.max(0, Math.min(1, 1 - fwdSpeed / Math.max(1, topSpeed)));
-        fwdAccel += accel * (0.28 + 0.72 * room);
+        fwdAccel += accel * (0.32 + 0.68 * room);
+      } else if (input.throttle < -0.05) {
+        // Crisp brake when moving forward, gentle reverse oar when stopped
+        fwdAccel += fwdSpeed > 1.0 ? -fwdSpeed * 3.8 : input.throttle * BOAT_CONFIG.reverseOarForce;
       } else {
-        fwdAccel += input.throttle * BOAT_CONFIG.reverseOarForce;
+        // Gentle idle coast/friction when player releases W so docking never feels out of control
+        fwdAccel -= fwdSpeed * 1.35;
       }
 
-      // Forward water drag + crisp lateral keel grip
       fwdAccel -= fwdSpeed * BOAT_CONFIG.longitudinalDrag;
       const latAccel = -latSpeed * BOAT_CONFIG.lateralKeelGrip;
 

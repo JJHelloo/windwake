@@ -77,7 +77,6 @@ export class PlayerController {
   public highlightedGrapple: GrappleAnchor | null = null;
   public lockedTarget: CombatTarget | null = null;
 
-  private walkPhase = 0;
   private readonly tmpForward = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpMove = new THREE.Vector3();
@@ -222,10 +221,15 @@ export class PlayerController {
     }
     if (this.slashVisTimer > 0) this.slashVisTimer = Math.max(0, this.slashVisTimer - dt);
 
-    // Camera orbit input
+    // Camera orbit via Right-Click drag OR Q/E keys, plus gentle auto-follow when steering left/right
     if (input.orbitActive) {
       this.camYawRad -= THREE.MathUtils.degToRad(input.orbitDeltaX);
-      this.camPitchDeg = THREE.MathUtils.clamp(this.camPitchDeg + input.orbitDeltaY, 6, 48);
+      this.camPitchDeg = THREE.MathUtils.clamp(this.camPitchDeg + input.orbitDeltaY, 8, 46);
+    } else if (Math.abs(input.camKeyTurn) > 0.01) {
+      this.camYawRad -= input.camKeyTurn * dt * 2.2;
+    } else if (!this.lockedTarget && Math.abs(input.moveX) > 0.1 && input.moveY >= 0) {
+      // Gentle Wind-Waker camera follow behind hero when turning left/right
+      this.camYawRad -= input.moveX * dt * 0.95;
     }
 
     // Lock-On toggle
@@ -366,20 +370,20 @@ export class PlayerController {
       this.velocity.x *= 1 - 7.0 * dt;
       this.velocity.z *= 1 - 7.0 * dt;
     } else {
-      const targetSpeed = this.isGliding ? 11.2 : this.isSwimming ? 6.2 : 9.4;
-      const accel = this.isGrounded ? 46 : this.isGliding ? 14 : 20;
+      const targetSpeed = this.isGliding ? 11.2 : this.isSwimming ? 6.8 : 9.8;
+      const accel = this.isGrounded ? 68 : this.isGliding ? 18 : 26;
       let tx = hasMoveInput ? this.tmpMove.x * targetSpeed : 0;
       let tz = hasMoveInput ? this.tmpMove.z * targetSpeed : 0;
 
       if (this.isGliding) {
-        // Tailwind speed boost while paragliding!
         tx += wind.direction.x * 3.8;
         tz += wind.direction.z * 3.8;
-        this.stamina = Math.max(0, this.stamina - dt * 0.11);
+        this.stamina = Math.max(0, this.stamina - dt * 0.10);
       }
 
-      this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, tx, Math.min(1, dt * accel * 0.25));
-      this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, tz, Math.min(1, dt * accel * 0.25));
+      const blend = Math.min(1, dt * accel * 0.35);
+      this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, tx, blend);
+      this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, tz, blend);
 
       if (this.lockedTarget && !this.isGliding) {
         const targetYaw = Math.atan2(this.lockedTarget.position.x - this.position.x, this.lockedTarget.position.z - this.position.z);
@@ -422,7 +426,7 @@ export class PlayerController {
     this.syncRig(time, dt);
   }
 
-  updateCamera(camera: THREE.PerspectiveCamera, time: number, dt: number): void {
+  updateCamera(camera: THREE.PerspectiveCamera, islands: IslandWorld, ocean: OceanWaveSampler, time: number, dt: number): void {
     if (!this.isActive) return;
 
     if (this.lockedTarget && this.lockedTarget.alive) {
@@ -433,16 +437,22 @@ export class PlayerController {
       this.camYawRad = lerpAngle(this.camYawRad, toEnemyYaw, Math.min(1, dt * 6));
     }
 
-    const dist = this.isGliding ? 11.2 : this.lockedTarget ? 8.8 : 7.8;
+    const dist = this.isGliding ? 11.0 : this.lockedTarget ? 8.8 : 7.6;
     const pitchRad = THREE.MathUtils.degToRad(this.camPitchDeg);
     const hDist = Math.cos(pitchRad) * dist;
     const vDist = Math.sin(pitchRad) * dist;
 
-    let desiredX = this.position.x - Math.sin(this.camYawRad) * hDist;
-    let desiredZ = this.position.z - Math.cos(this.camYawRad) * hDist;
-    let desiredY = this.position.y + 1.8 + vDist;
+    const desiredX = this.position.x - Math.sin(this.camYawRad) * hDist;
+    const desiredZ = this.position.z - Math.cos(this.camYawRad) * hDist;
+    let desiredY = this.position.y + 1.9 + vDist;
 
-    this.camSmoothedPos.lerp(new THREE.Vector3(desiredX, desiredY, desiredZ), Math.min(1, dt * 10));
+    // Terrain & wave clearance so the on-foot camera NEVER clips into hills or ocean!
+    const gSample = islands.sampleGround(desiredX, desiredZ);
+    const waveY = ocean.sample(desiredX, desiredZ).height;
+    const minCamY = gSample.onLand ? Math.max(gSample.height + 2.2, waveY + 1.8) : waveY + 1.8;
+    desiredY = Math.max(desiredY, minCamY);
+
+    this.camSmoothedPos.lerp(new THREE.Vector3(desiredX, desiredY, desiredZ), Math.min(1, dt * 11));
 
     let shakeX = 0;
     let shakeY = 0;
@@ -497,6 +507,7 @@ export class PlayerController {
     this.rig.slashArcMesh.rotation.z = this.comboStep === 2 ? Math.PI : 0;
     this.rig.slashArcMesh.scale.setScalar(isCounter ? 1.35 : isFinisher ? 1.15 : 0.95);
 
+    this.rig.actor?.play('attack', false, true);
     this.audio.playSwordSwing(this.comboStep);
     this.callbacks.onSwordStrike({
       origin: this.position.clone(),
@@ -514,39 +525,24 @@ export class PlayerController {
     this.rig.root.rotation.set(0, this.yawRad, 0);
 
     const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
-    if (this.isGrounded && hSpeed > 0.6 && this.dodgeTimer <= 0) {
-      this.walkPhase += dt * hSpeed * 1.45;
-      this.rig.leftLeg.rotation.x = Math.sin(this.walkPhase) * 0.68;
-      this.rig.rightLeg.rotation.x = -Math.sin(this.walkPhase) * 0.68;
-    } else {
-      this.rig.leftLeg.rotation.x = THREE.MathUtils.lerp(this.rig.leftLeg.rotation.x, 0, Math.min(1, dt * 12));
-      this.rig.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rig.rightLeg.rotation.x, 0, Math.min(1, dt * 12));
+
+    // Drive real skeletal AnimationMixer on our CC0 KayKit Adventurer!
+    if (this.rig.actor) {
+      if (this.dodgeTimer > 0) this.rig.actor.play('dodge');
+      else if (this.attackTimer > 0) this.rig.actor.play('attack');
+      else if (this.parryTimer > 0) this.rig.actor.play('block');
+      else if (!this.isGrounded && !this.isSwimming) this.rig.actor.play('jump');
+      else if (hSpeed > 0.75) this.rig.actor.play('run');
+      else this.rig.actor.play('idle');
+      this.rig.actor.update(dt);
     }
 
-    // Dodge roll front tumble
-    if (this.dodgeTimer > 0) {
-      const t = 1 - this.dodgeTimer / 0.34;
-      this.rig.bodyPivot.rotation.x = t * Math.PI * 2;
-      this.rig.bodyPivot.position.y = Math.sin(t * Math.PI) * 0.45;
-    } else {
-      this.rig.bodyPivot.rotation.x = this.isGliding ? 0.28 : 0;
-      this.rig.bodyPivot.position.y = 0;
-    }
+    // Subtle glide pitch lean
+    this.rig.bodyPivot.rotation.x = this.isGliding ? 0.24 : 0;
+    this.rig.bodyPivot.position.y = 0;
 
-    // Sword swing animation
-    if (this.attackTimer > 0) {
-      const swingT = 1 - this.attackTimer / 0.3;
-      this.rig.swordArm.rotation.x = -1.2;
-      this.rig.swordArm.rotation.y = (this.comboStep === 2 ? -1 : 1) * THREE.MathUtils.lerp(-1.4, 1.4, swingT);
-    } else {
-      this.rig.swordArm.rotation.x = this.isGliding ? -2.7 : 0;
-      this.rig.swordArm.rotation.y = 0;
-    }
-
-    // Shield raise & glowing parry ring
+    // Glowing parry ring
     this.rig.shieldGlow.visible = this.parryTimer > 0;
-    this.rig.shieldArm.rotation.x = this.isGliding ? -2.7 : this.parryTimer > 0 ? -0.9 : 0;
-    this.rig.shieldArm.rotation.y = this.parryTimer > 0 ? 0.75 : 0;
 
     // Paraglider visibility
     this.rig.gliderGroup.visible = this.isGliding;

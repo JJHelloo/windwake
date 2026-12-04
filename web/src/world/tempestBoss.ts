@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ProceduralSeaAudio } from '../core/audio';
 import { PALETTE } from '../core/palette';
 import type { CombatTarget, PlayerController, SwordStrikeEvent } from '../player/playerController';
+import type { AnimatedGltfActor, AssetLibrary } from './assetLibrary';
 import { evalIslandHeight, makeColoredBox, type IslandDef } from './islands';
 
 interface BossOrb {
@@ -32,6 +33,7 @@ export class TempestConstructBoss implements CombatTarget {
   private readonly arenaFloorY: number;
   private readonly bodyGroup = new THREE.Group();
   private readonly shieldOrbit = new THREE.Group();
+  private readonly bossActor: AnimatedGltfActor | null;
   private readonly coreMesh: THREE.Mesh;
   private readonly shockwaveMesh: THREE.Mesh;
   private readonly orbs: BossOrb[] = [];
@@ -47,25 +49,28 @@ export class TempestConstructBoss implements CombatTarget {
     citadel: IslandDef,
     toonMaterial: THREE.Material,
     private readonly audio: ProceduralSeaAudio,
+    assets: AssetLibrary,
   ) {
     this.arenaFloorY = evalIslandHeight(citadel, citadel.center.x, citadel.center.z);
     this.arenaCenter = new THREE.Vector3(citadel.center.x, this.arenaFloorY, citadel.center.z);
     this.position.set(this.arenaCenter.x, this.arenaFloorY + 4.5, this.arenaCenter.z);
 
-    // Towering floating ancient stone titan
-    const torso = new THREE.Mesh(makeColoredBox(3.8, 5.2, 3.2, PALETTE.basaltDark), toonMaterial);
-    const shoulders = new THREE.Mesh(makeColoredBox(6.4, 1.5, 2.6, PALETTE.ruinStone), toonMaterial);
-    shoulders.position.y = 2.0;
-    const crown = new THREE.Mesh(makeColoredBox(2.4, 1.8, 2.4, PALETTE.surgeGold), toonMaterial);
-    crown.position.y = 3.5;
+    // Towering rigged KayKit Armored Titan Knight + orbiting rune shield plates!
+    this.bossActor = assets.createAnimatedActor('boss_knight', 5.8);
+    if (this.bossActor) {
+      this.bossActor.root.position.y = -2.6;
+      this.bodyGroup.add(this.bossActor.root);
+    } else {
+      const torso = new THREE.Mesh(makeColoredBox(3.8, 5.2, 3.2, PALETTE.basaltDark), toonMaterial);
+      this.bodyGroup.add(torso);
+    }
 
     this.coreMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(1.35, 0),
+      new THREE.OctahedronGeometry(0.95, 0),
       new THREE.MeshBasicMaterial({ color: PALETTE.runeCyan }),
     );
-    this.coreMesh.position.set(0, 0.2, 1.75);
-
-    this.bodyGroup.add(torso, shoulders, crown, this.coreMesh);
+    this.coreMesh.position.set(0, 3.8, 0);
+    this.bodyGroup.add(this.coreMesh);
 
     // 4 orbiting rune shield plates
     for (let i = 0; i < 4; i++) {
@@ -127,6 +132,10 @@ export class TempestConstructBoss implements CombatTarget {
 
     this.coreMesh.rotation.y += dt * 2.5;
     this.shieldOrbit.rotation.y += dt * (this.staggered ? 0.3 : this.isPhase2 ? 2.4 : 1.3);
+    if (this.bossActor) {
+      this.bossActor.play(this.staggered ? 'hit' : engaged ? 'attack' : 'idle');
+      this.bossActor.update(dt);
+    }
 
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);

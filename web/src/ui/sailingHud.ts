@@ -1,5 +1,6 @@
 import type { ProceduralSeaAudio } from '../core/audio';
 import type { ProgressionManager } from '../core/progression';
+import type { DialogueLine } from '../core/story';
 import type { PointOfSail } from '../sailing/windSystem';
 import type { IslandDef } from '../world/islands';
 
@@ -45,6 +46,7 @@ export interface HudTelemetry {
   bossHpRatio: number;
   showBossBar: boolean;
   dayLabel: string;
+  activeQuestText: string;
   actionPrompt: string;
   isCounterReady: boolean;
   isGliding: boolean;
@@ -52,6 +54,7 @@ export interface HudTelemetry {
 }
 
 export class SailingHud {
+  private readonly hudRoot: HTMLElement;
   private readonly compassCanvas: HTMLCanvasElement;
   private readonly compassCtx: CanvasRenderingContext2D;
   private readonly windBadge: HTMLElement;
@@ -75,7 +78,12 @@ export class SailingHud {
   private readonly shopModal: HTMLElement;
   private readonly shopList: HTMLElement;
   private readonly titleOverlay: HTMLElement;
+  private readonly dialogueBox: HTMLElement;
+  private readonly dialogueSpeaker: HTMLElement;
+  private readonly dialogueRole: HTMLElement;
+  private readonly dialogueText: HTMLElement;
 
+  private dialogueQueue: DialogueLine[] = [];
   private toastTimer = 0;
   private lastMode: 'Sailing' | 'OnFoot' | null = null;
   public isMapOpen = false;
@@ -91,7 +99,7 @@ export class SailingHud {
     private readonly onPurchase: (item: 'heart' | 'blade' | 'sail' | 'cannon') => void,
   ) {
     const hud = document.createElement('div');
-    hud.className = 'hud-root';
+    hud.className = 'hud-root hidden';
     hud.innerHTML = `
       <div class="hud-row">
         <div class="hud-card status-card">
@@ -156,7 +164,7 @@ export class SailingHud {
     mapModal.innerHTML = `
       <div class="map-box" style="max-height:90vh;overflow:auto;">
         <div class="map-title">GREAT SEA CHART · WARP MELODY</div>
-        <div class="map-sub">7 Islands · Ignite any summit Wind Beacon to unlock instant fast-travel.</div>
+        <div class="map-sub">3 Handcrafted Islands · Ignite any summit Wind Beacon to unlock instant fast-travel.</div>
         <canvas id="sea-chart-canvas" class="sea-chart-canvas" width="840" height="480"></canvas>
         <div id="warp-list" class="warp-list"></div>
         <button id="map-close" class="hud-btn" type="button">CLOSE [M]</button>
@@ -182,18 +190,32 @@ export class SailingHud {
     titleOverlay.id = 'title-overlay';
     titleOverlay.innerHTML = `
       <div class="title-logo">WINDWAKE</div>
-      <div class="title-tagline">THE GREAT SEA · 3D OCEAN ACTION-ADVENTURE</div>
+      <div class="title-tagline">THE SONG OF THE THREE WINDS</div>
       <div class="title-buttons">
         ${hasSave ? '<button id="btn-continue" class="title-cta" type="button">CONTINUE VOYAGE</button>' : ''}
-        <button id="btn-start" class="title-cta ${hasSave ? 'secondary' : ''}" type="button">${hasSave ? 'NEW VOYAGE' : 'SET SAIL'}</button>
+        <button id="btn-start" class="title-cta ${hasSave ? 'secondary' : ''}" type="button">${hasSave ? 'NEW VOYAGE' : 'BEGIN VOYAGE'}</button>
       </div>
       <div class="title-features">
-        7 Explorable Islands · Seamless Disembark · Paraglider &amp; Grappling Hook · 3-Hit Combo &amp; Slow-Mo Parry · Boat Cannon · Sonar Salvage · Sea-Serpent &amp; Tempest Construct Bosses
+        Explore Outset Cove, Dragonroost Spire &amp; Sunken Temple Arch · Talk with Boreas &amp; Elder Maren · Paraglide, Grapple, Parry &amp; Conquer the Sea-Serpent and Tempest Construct
       </div>
     `;
 
-    container.append(hud, prompt, toast, bossBar, mapModal, shopModal, titleOverlay);
+    // Wind-Waker-style Story Dialogue Box
+    const dialogueBox = document.createElement('div');
+    dialogueBox.className = 'dialogue-box';
+    dialogueBox.id = 'dialogue-box';
+    dialogueBox.innerHTML = `
+      <div class="dialogue-header">
+        <span id="dlg-speaker" class="dialogue-speaker"></span>
+        <span id="dlg-role" class="dialogue-role"></span>
+      </div>
+      <div id="dlg-text" class="dialogue-text"></div>
+      <div class="dialogue-hint">[SPACE / F / CLICK] CONTINUE ▸</div>
+    `;
 
+    container.append(hud, prompt, toast, bossBar, mapModal, shopModal, dialogueBox, titleOverlay);
+
+    this.hudRoot = hud;
     this.compassCanvas = hud.querySelector('#wind-compass') as HTMLCanvasElement;
     this.compassCtx = this.compassCanvas.getContext('2d')!;
     this.windBadge = hud.querySelector('#wind-state-badge') as HTMLElement;
@@ -217,6 +239,15 @@ export class SailingHud {
     this.shopModal = shopModal;
     this.shopList = shopModal.querySelector('#shop-list') as HTMLElement;
     this.titleOverlay = titleOverlay;
+    this.dialogueBox = dialogueBox;
+    this.dialogueSpeaker = dialogueBox.querySelector('#dlg-speaker') as HTMLElement;
+    this.dialogueRole = dialogueBox.querySelector('#dlg-role') as HTMLElement;
+    this.dialogueText = dialogueBox.querySelector('#dlg-text') as HTMLElement;
+
+    dialogueBox.addEventListener('click', () => {
+      audio.playCrosswindChime();
+      this.advanceDialogue();
+    });
 
     const audioBtn = hud.querySelector('#audio-toggle') as HTMLButtonElement;
     audioBtn.addEventListener('click', () => {
@@ -240,9 +271,41 @@ export class SailingHud {
     });
   }
 
+  get isDialogueOpen(): boolean {
+    return this.dialogueQueue.length > 0;
+  }
+
+  startDialogue(lines: readonly DialogueLine[]): void {
+    if (lines.length === 0) return;
+    this.dialogueQueue = [...lines];
+    this.hudRoot.classList.add('hidden');
+    this.promptEl.classList.remove('visible');
+    this.renderCurrentDialogue();
+  }
+
+  advanceDialogue(): void {
+    if (this.dialogueQueue.length === 0) return;
+    this.dialogueQueue.shift();
+    if (this.dialogueQueue.length === 0) {
+      this.dialogueBox.classList.remove('visible');
+      if (!this.isTitleVisible) this.hudRoot.classList.remove('hidden');
+    } else {
+      this.renderCurrentDialogue();
+    }
+  }
+
+  private renderCurrentDialogue(): void {
+    const cur = this.dialogueQueue[0];
+    this.dialogueSpeaker.textContent = cur.speaker;
+    this.dialogueRole.textContent = cur.role;
+    this.dialogueText.textContent = cur.text;
+    this.dialogueBox.classList.add('visible');
+  }
+
   hideTitle(): void {
     this.isTitleVisible = false;
     this.titleOverlay.classList.add('hidden');
+    this.hudRoot.classList.remove('hidden');
   }
 
   toggleMap(ctx: SeaChartContext): void {
@@ -347,28 +410,27 @@ export class SailingHud {
 
     const beaconsDone = t.beaconsLit >= t.totalBeacons;
     this.objectivesEl.innerHTML = `
+      <div style="color:#FFD147;font-weight:800;margin-bottom:3px">★ ${t.activeQuestText}</div>
       <div class="${beaconsDone ? 'done' : ''}">• Wind Beacons: ${t.beaconsLit} / ${t.totalBeacons}</div>
-      <div class="${!t.serpentAlive ? 'done' : ''}">• Sea-Serpent: ${!t.serpentAlive ? 'SLAIN ★' : 'North Sea'}</div>
-      <div class="${!t.tempestAlive ? 'done' : ''}">• Tempest Construct: ${!t.tempestAlive ? 'DEFEATED ★' : 'Tempest Citadel'}</div>
+      <div class="${!t.serpentAlive ? 'done' : ''}">• Sea-Serpent: ${!t.serpentAlive ? 'SLAIN ★' : 'North Strait'}</div>
+      <div class="${!t.tempestAlive ? 'done' : ''}">• Tempest Boss: ${!t.tempestAlive ? 'DEFEATED ★' : 'Dragonroost Summit'}</div>
     `;
 
     if (this.lastMode !== t.mode) {
       this.lastMode = t.mode;
       if (t.mode === 'Sailing') {
         this.controlsEl.innerHTML = `
-          <div><b>W/A/S/D</b> Sail &amp; Rudder</div>
-          <div><b class="gold">SHIFT</b> Crosswind Surge</div>
-          <div><b class="teal">SPACE</b> Wave Hop</div>
-          <div><b>LMB / J</b> Cannon · <b>R</b> Sonar</div>
-          <div><b>F</b> Disembark / Salvage · <b>M</b> Chart</div>
+          <div><b>W / S</b> Sail / Brake · <b>A/D</b> Steer</div>
+          <div><b class="gold">SHIFT</b> Surge · <b class="teal">SPACE</b> Wave Hop</div>
+          <div><b>LMB</b> Cannon · <b>R</b> Sonar · <b>Q/E</b> Wind</div>
+          <div><b>F</b> Disembark/Salvage · <b>M</b> Chart</div>
         `;
       } else {
         this.controlsEl.innerHTML = `
-          <div><b>W/A/S/D</b> Run · <b>SPACE</b> Jump / Glide</div>
-          <div><b class="gold">LMB / J</b> 3-Hit Sword Combo</div>
-          <div><b class="teal">RMB / K</b> Parry → Slow-Mo Counter</div>
-          <div><b>SHIFT</b> Dodge Roll · <b>G</b> Grapple</div>
-          <div><b>TAB / L</b> Lock-On · <b>F</b> Interact/Board</div>
+          <div><b>WASD</b> Run · <b>Q/E</b> Camera · <b>SPACE</b> Jump/Glide</div>
+          <div><b class="gold">LMB/J</b> Sword Combo · <b class="teal">RMB/K</b> Parry</div>
+          <div><b>SHIFT</b> Dodge Roll · <b>G</b> Grapple · <b>TAB</b> Lock-On</div>
+          <div><b>F</b> Talk / Interact / Board Boreas</div>
         `;
       }
     }
@@ -465,7 +527,7 @@ export class SailingHud {
       const iy = toY(isl.center.z);
       ctx.beginPath();
       ctx.arc(ix, iy, 15, 0, Math.PI * 2);
-      ctx.fillStyle = isl.style === 'citadel' ? '#7B2D4E' : isl.warpUnlocked ? '#2ED3C6' : '#47BD61';
+      ctx.fillStyle = isl.style === 'basalt' ? '#C95A3A' : isl.warpUnlocked ? '#2ED3C6' : '#47BD61';
       ctx.fill();
       ctx.strokeStyle = isl.warpUnlocked ? '#FFD147' : '#FFF5E1';
       ctx.lineWidth = 2.5;

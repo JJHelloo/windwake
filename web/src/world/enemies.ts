@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import type { ProceduralSeaAudio } from '../core/audio';
 import { PALETTE } from '../core/palette';
 import type { CombatTarget, PlayerController, SwordStrikeEvent } from '../player/playerController';
-import { evalIslandHeight, makeColoredBox, type IslandWorld } from './islands';
+import type { AnimatedGltfActor, AssetLibrary } from './assetLibrary';
+import { evalIslandHeight, type IslandWorld } from './islands';
+import { colorizeGeometry, mergeColoredGeometries } from './sculptedMeshes';
 
 export type EnemyKind = 'charger' | 'turret';
 
@@ -17,6 +19,7 @@ interface EnemyInstance extends CombatTarget {
   stateTimer: number;
   hitFlashTimer: number;
   root: THREE.Group;
+  actor: AnimatedGltfActor | null;
   telegraphMesh: THREE.Mesh;
   hpFillMesh: THREE.Mesh;
 }
@@ -46,6 +49,7 @@ export class EnemyManager {
     world: IslandWorld,
     private readonly toonMaterial: THREE.Material,
     private readonly audio: ProceduralSeaAudio,
+    private readonly assets: AssetLibrary,
   ) {
     // Rotating golden diamond Lock-On Reticle
     const retGeom = new THREE.RingGeometry(0.95, 1.25, 4);
@@ -56,23 +60,18 @@ export class EnemyManager {
     this.lockReticle.visible = false;
     this.group.add(this.lockReticle);
 
-    // Spawn balanced encounters across all 7 islands + all 3 Pirate Watchtowers
+    // Spawn sculpted encounters across all 3 islands + Pirate Watchtower
     for (const isl of world.islands) {
-      if (isl.style === 'citadel') continue; // Tempest Citadel is guarded by the Tempest Construct Boss!
       const c1x = isl.center.x - 10;
-      const c1z = isl.center.z - 14;
+      const c1z = isl.center.z - 8;
       this.spawnEnemy('charger', `${isl.id}-c1`, new THREE.Vector3(c1x, evalIslandHeight(isl, c1x, c1z), c1z));
 
-      if (isl.style === 'atoll') {
-        const c2x = isl.center.x + 8;
-        const c2z = isl.center.z + 6;
-        this.spawnEnemy('charger', `${isl.id}-c2`, new THREE.Vector3(c2x, evalIslandHeight(isl, c2x, c2z), c2z));
-      } else {
-        const t1x = isl.center.x + 9;
-        const t1z = isl.center.z - 8;
+      if (isl.style !== 'atoll') {
+        const t1x = isl.center.x + 12;
+        const t1z = isl.center.z - 12;
         this.spawnEnemy('turret', `${isl.id}-t1`, new THREE.Vector3(t1x, evalIslandHeight(isl, t1x, t1z) + 1.5, t1z));
-        const t2x = isl.center.x - 7;
-        const t2z = isl.center.z + 11;
+        const t2x = isl.center.x - 10;
+        const t2z = isl.center.z + 12;
         this.spawnEnemy('turret', `${isl.id}-t2`, new THREE.Vector3(t2x, evalIslandHeight(isl, t2x, t2z) + 1.5, t2z));
       }
     }
@@ -154,6 +153,14 @@ export class EnemyManager {
         e.root.scale.setScalar(1 + Math.sin(e.hitFlashTimer * 40) * 0.12);
       } else {
         e.root.scale.setScalar(1);
+      }
+
+      if (e.actor) {
+        if (e.state === 'stagger') e.actor.play('hit');
+        else if (e.state === 'attack') e.actor.play('attack');
+        else if (e.state === 'chase') e.actor.play('run');
+        else e.actor.play('idle');
+        e.actor.update(dt);
       }
 
       // Billboard HP bar toward camera
@@ -429,22 +436,17 @@ export class EnemyManager {
     root.position.copy(pos);
 
     let telegraphMesh: THREE.Mesh;
+    let actor: AnimatedGltfActor | null = null;
     if (kind === 'charger') {
-      // Horned crimson-armored Shell Charger
-      const body = new THREE.Mesh(makeColoredBox(1.55, 1.15, 1.85, PALETTE.enemyCarapace), this.toonMaterial);
-      body.position.y = 0.78;
-      const shell = new THREE.Mesh(makeColoredBox(1.72, 0.55, 1.65, PALETTE.sailCrimson), this.toonMaterial);
-      shell.position.y = 1.32;
-      const hornL = new THREE.Mesh(makeColoredBox(0.24, 0.24, 0.95, PALETTE.surgeGold), this.toonMaterial);
-      hornL.position.set(-0.55, 0.95, 1.18);
-      const hornR = new THREE.Mesh(makeColoredBox(0.24, 0.24, 0.95, PALETTE.surgeGold), this.toonMaterial);
-      hornR.position.set(0.55, 0.95, 1.18);
-      const eyes = new THREE.Mesh(
-        new THREE.BoxGeometry(0.85, 0.22, 0.14),
-        new THREE.MeshBasicMaterial({ color: PALETTE.surgeGold }),
-      );
-      eyes.position.set(0, 0.95, 0.96);
-      root.add(body, shell, hornL, hornR, eyes);
+      // Rigged & Animated KayKit Skeleton Warrior!
+      actor = this.assets.createAnimatedActor('enemy_charger', 2.2);
+      if (actor) {
+        root.add(actor.root);
+      } else {
+        const body = colorizeGeometry(new THREE.IcosahedronGeometry(0.95, 1), PALETTE.enemyCarapace);
+        body.translate(0, 0.9, 0);
+        root.add(new THREE.Mesh(body, this.toonMaterial));
+      }
 
       telegraphMesh = new THREE.Mesh(
         new THREE.RingGeometry(1.15, 1.75, 16),
@@ -455,23 +457,19 @@ export class EnemyManager {
       telegraphMesh.visible = false;
       root.add(telegraphMesh);
     } else {
-      // Ancient Hovering Rune Turret
-      const obelisk = new THREE.Mesh(makeColoredBox(1.3, 2.4, 1.3, PALETTE.basaltDark), this.toonMaterial);
-      obelisk.position.y = 1.2;
-      const core = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.7, 0),
-        new THREE.MeshBasicMaterial({ color: PALETTE.orbMagenta }),
-      );
-      core.position.y = 1.35;
-      root.add(obelisk, core);
+      // Rigged & Animated KayKit Skeleton Mage!
+      actor = this.assets.createAnimatedActor('enemy_mage', 2.25);
+      if (actor) {
+        root.add(actor.root);
+      } else {
+        const prism = colorizeGeometry(new THREE.OctahedronGeometry(1.15, 0), PALETTE.basaltDark);
+        prism.translate(0, 1.35, 0);
+        root.add(new THREE.Mesh(mergeColoredGeometries([prism]), this.toonMaterial));
+      }
 
-      // Visible glowing laser telegraph beam (+Z)
       const beamGeom = new THREE.BoxGeometry(0.14, 0.14, 1);
       beamGeom.translate(0, 0, 0.5);
-      telegraphMesh = new THREE.Mesh(
-        beamGeom,
-        new THREE.MeshBasicMaterial({ color: PALETTE.orbMagenta, transparent: true, opacity: 0.85 }),
-      );
+      telegraphMesh = new THREE.Mesh(beamGeom, new THREE.MeshBasicMaterial({ color: PALETTE.orbMagenta, transparent: true, opacity: 0.85 }));
       telegraphMesh.position.set(0, 1.35, 0.5);
       telegraphMesh.visible = false;
       root.add(telegraphMesh);
@@ -503,6 +501,7 @@ export class EnemyManager {
       stateTimer: 1.0,
       hitFlashTimer: 0,
       root,
+      actor,
       telegraphMesh,
       hpFillMesh,
     });

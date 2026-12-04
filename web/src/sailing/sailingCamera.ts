@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GameInputState } from '../core/input';
+import type { IslandWorld } from '../world/islands';
 import type { OceanWaveSampler } from '../world/oceanSampler';
 import type { BoatController } from './boatController';
 
@@ -28,7 +29,7 @@ export class SailingCameraRig {
     this.shakeTrauma = Math.min(1, this.shakeTrauma + amount);
   }
 
-  update(boat: BoatController, input: GameInputState, ocean: OceanWaveSampler, time: number, dt: number): void {
+  update(boat: BoatController, input: GameInputState, ocean: OceanWaveSampler, islands: IslandWorld, time: number, dt: number): void {
     if (!this.initialized) {
       this.smoothedPivot.copy(boat.position);
       this.initialized = true;
@@ -76,7 +77,9 @@ export class SailingCameraRig {
     let camY = this.smoothedPivot.y + vertDist + this.smoothedHeight * 0.28;
 
     const waveY = ocean.sample(camX, camZ).height;
-    camY = Math.max(camY, waveY + 1.85);
+    const landSample = islands.sampleGround(camX, camZ);
+    const floorY = landSample.onLand ? Math.max(waveY + 1.85, landSample.height + 2.8) : waveY + 1.85;
+    camY = Math.max(camY, floorY);
 
     if (this.shakeTrauma > 0.001) {
       const mag = this.shakeTrauma * this.shakeTrauma * 0.42;

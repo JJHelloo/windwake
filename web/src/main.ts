@@ -4,6 +4,7 @@ import { InputManager } from './core/input';
 import { PALETTE } from './core/palette';
 import { ProgressionManager } from './core/progression';
 import { GameState } from './core/state';
+import { STORY_SCRIPTS } from './core/story';
 import { PlayerController } from './player/playerController';
 import { buildHeroRig } from './player/playerMesh';
 import { BoatController } from './sailing/boatController';
@@ -14,6 +15,7 @@ import { WindStreakField } from './sailing/windStreaks';
 import { WindSystem } from './sailing/windSystem';
 import { SailingHud, type RadarBlip } from './ui/sailingHud';
 import './ui/styles.css';
+import { AssetLibrary } from './world/assetLibrary';
 import { EnemyManager } from './world/enemies';
 import { IslandWorld, type IslandDef } from './world/islands';
 import { InfiniteOceanMesh } from './world/oceanMesh';
@@ -24,9 +26,19 @@ import { StylizedSkyDome } from './world/skyDome';
 import { TempestConstructBoss } from './world/tempestBoss';
 import { createToonMaterial } from './world/toonMaterial';
 
-function bootstrap(): void {
+async function bootstrap(): Promise<void> {
   const app = document.getElementById('app');
   if (!app) throw new Error('Missing #app container');
+
+  // Show sleek loading badge while CC0 KayKit .glb models preload (~0.5s locally)
+  const loaderBanner = document.createElement('div');
+  loaderBanner.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0E4D92;color:#FFD147;font-family:Segoe UI,sans-serif;font-weight:900;letter-spacing:3px;font-size:18px;z-index:99;';
+  loaderBanner.textContent = 'LOADING WINDWAKE 3D ASSETS...';
+  app.appendChild(loaderBanner);
+
+  const assets = new AssetLibrary();
+  await assets.preloadAll();
+  loaderBanner.remove();
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -40,6 +52,12 @@ function bootstrap(): void {
   const scene = new THREE.Scene();
   scene.background = PALETTE.skyHorizon;
 
+  // Warm Wind-Waker directional key sun + cobalt sky/ground hemisphere bounce for MeshToonMaterial GLBs!
+  const sunLight = new THREE.DirectionalLight('#FFF5DC', 1.75);
+  sunLight.position.set(-60, 85, -60);
+  const hemiLight = new THREE.HemisphereLight('#B5EBFD', '#2B4C7E', 0.95);
+  scene.add(sunLight, hemiLight);
+
   const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.2, 1300);
   const sailingCam = new SailingCameraRig(camera);
 
@@ -52,42 +70,46 @@ function bootstrap(): void {
   window.addEventListener('keydown', unlockAudio, { once: true });
   window.addEventListener('pointerdown', unlockAudio, { once: true });
 
-  // World: Dynamic Day/Sunset/Starlight Sky, Infinite Gerstner Ocean, 7 Islands + 3 Watchtowers, Seagulls
+  // World: Sky with fluffy clouds, 3 handcrafted islands, ocean with animated shoreline surf rings, seagulls
   const sky = new StylizedSkyDome();
   scene.add(sky.mesh);
 
-  const oceanSampler = new OceanWaveSampler();
-  const oceanMesh = new InfiniteOceanMesh(oceanSampler);
-  scene.add(oceanMesh.mesh);
-
   const toonMat = createToonMaterial();
-  const islandWorld = new IslandWorld(toonMat);
+  const islandWorld = new IslandWorld(toonMat, assets);
   scene.add(islandWorld.group);
 
-  const seagulls = new SeagullFlock(10);
+  const oceanSampler = new OceanWaveSampler();
+  const oceanMesh = new InfiniteOceanMesh(oceanSampler, islandWorld.getIslandCoastUniforms());
+  scene.add(oceanMesh.mesh);
+
+  const seagulls = new SeagullFlock(9);
   scene.add(seagulls.group);
 
-  // Sailing systems
+  // Sailing: Wind, Streaks, Wake, Sculpted Boreas Boat
   const wind = new WindSystem();
-  const windStreaks = new WindStreakField(22);
+  const windStreaks = new WindStreakField(18);
   scene.add(windStreaks.group);
 
   const wake = new BoatWakeSystem(80);
   scene.add(wake.group);
 
-  const boatRig = buildProceduralBoatRig(toonMat);
+  const boatRig = buildProceduralBoatRig(toonMat, assets);
   scene.add(boatRig.root);
 
-  // Enemies, Sea Encounters & Multi-Phase Tempest Construct Boss
-  const enemyManager = new EnemyManager(islandWorld, toonMat, audio);
+  // Encounters: Animated Skeleton Warriors, Skeleton Mages, Finned Sea-Serpent, Giant Knight Boss
+  const enemyManager = new EnemyManager(islandWorld, toonMat, audio, assets);
   scene.add(enemyManager.group);
 
   const seaEncounters = new SeaEncounters(toonMat, audio);
   scene.add(seaEncounters.group);
 
-  const tempestBoss = new TempestConstructBoss(islandWorld.citadelIsland, toonMat, audio);
+  const tempestBoss = new TempestConstructBoss(islandWorld.bossIsland, toonMat, audio, assets);
   scene.add(tempestBoss.group);
 
+  // Story progression flags
+  let spokeToElder = false;
+  let boardedBoreasOnce = false;
+  let firstBeaconTalkShown = false;
   let victoryShown = false;
   let hitStopTimer = 0;
   let slowMoTimer = 0;
@@ -141,11 +163,25 @@ function bootstrap(): void {
     (continueSave) => {
       if (continueSave && progression.load()) {
         applySavedWorldState();
-        hud.showToast('VOYAGE RESTORED — SET SAIL!', 1.8);
+        spokeToElder = true;
+        boardedBoreasOnce = true;
       } else {
         progression.reset();
         syncUpgradesToActors();
-        hud.showToast('THE GREAT SEA AWAITS — SAIL FOR OUTSET HAVEN!', 2.0);
+      }
+
+      // Wind-Waker Opening: Start right on Outset Cove Pier with Boreas bobbing beside you and Elder Maren ahead!
+      boat.warpTo(islandWorld.outsetBoatStartPos, Math.PI);
+      boat.setAnchored(true);
+      player.spawnOnFoot(islandWorld.outsetPierSpawn, 0);
+      gameState.setMode('OnFoot');
+      player.updateCamera(camera, islandWorld, oceanSampler, elapsed, 1.0);
+
+      if (!continueSave) {
+        audio.playCrosswindChime();
+        hud.startDialogue(STORY_SCRIPTS.opening);
+      } else {
+        hud.showToast('VOYAGE RESTORED — WELCOME BACK TO OUTSET COVE!', 1.8);
       }
     },
     (targetIsland: IslandDef) => {
@@ -184,8 +220,10 @@ function bootstrap(): void {
     },
     onCrosswindEntered: () => hud.showToast('CROSSWIND SWEET SPOT ★', 1.0),
   });
+  boat.warpTo(islandWorld.outsetBoatStartPos, Math.PI * 0.85);
+  boat.setAnchored(true);
 
-  const heroRig = buildHeroRig(toonMat);
+  const heroRig = buildHeroRig(toonMat, assets);
   scene.add(heroRig.root);
   scene.add(heroRig.grappleLine);
 
@@ -194,7 +232,7 @@ function bootstrap(): void {
     if (!victoryShown && litCount >= islandWorld.islands.length && !seaEncounters.serpentAlive && !tempestBoss.alive) {
       victoryShown = true;
       audio.playWarpMelody();
-      hud.showToast('★ LEGEND OF THE GREAT SEA — ALL 7 BEACONS & BOTH BOSSES CONQUERED! ★', 5.0);
+      hud.startDialogue(STORY_SCRIPTS.victoryEpilogue);
     }
   };
 
@@ -216,7 +254,7 @@ function bootstrap(): void {
       progression.data.tempestDefeated = true;
       progression.data.gold += 1000;
       progression.save();
-      hud.showToast('★ TEMPEST CONSTRUCT SHATTERED! +1000G! ★', 3.4);
+      hud.showToast('★ TEMPEST CONSTRUCT SHATTERED! +1000G! ★', 3.2);
       checkVictory();
     }
   };
@@ -235,7 +273,7 @@ function bootstrap(): void {
       player.despawnToBoat();
       boat.setAnchored(false);
       gameState.setMode('Sailing');
-      hud.showToast('RESCUED BACK TO BOAT — HEARTS RESTORED!', 2.0);
+      hud.showToast('BOREAS RESCUED YOU — HEARTS RESTORED!', 2.0);
     },
   });
 
@@ -255,39 +293,60 @@ function bootstrap(): void {
   const FIXED_DT = 1 / 120;
   const camDir = new THREE.Vector3();
 
+  const getActiveQuestText = (litCount: number): string => {
+    if (!spokeToElder) return 'Talk to Elder Maren on Outset Pier [F]';
+    if (litCount < islandWorld.islands.length) return `Ignite the Wind Beacons (${litCount}/${islandWorld.islands.length})`;
+    if (seaEncounters.serpentAlive) return 'Slay the Sea-Serpent in the North Strait';
+    if (tempestBoss.alive) return 'Defeat Tempest Construct atop Dragonroost Spire';
+    return 'Hero of the Winds — Free Voyage ★';
+  };
+
   const tick = (nowMs: number) => {
     requestAnimationFrame(tick);
 
     const rawDt = Math.min(0.05, Math.max(0.0001, (nowMs - lastFrameMs) / 1000));
     lastFrameMs = nowMs;
-
     const inputState = input.sample();
 
-    // Live animated background while Title Screen is up
+    // Cinematic Title Screen orbiting smoothly over sunlit Outset Cove & Boreas (HUD completely hidden!)
     if (hud.isTitleVisible) {
       elapsed += rawDt;
       oceanSampler.time = elapsed;
       const day = sky.update(elapsed, rawDt, camera.position);
+      sunLight.position.copy(day.sunDir).multiplyScalar(120);
+      sunLight.color.copy(day.sunColor);
       oceanMesh.update(elapsed, boat.position, day.sunDir, day.sunColor, day.fogColor);
       toonMat.uniforms.uSunDir.value.copy(day.sunDir);
       toonMat.uniforms.uSunColor.value.copy(day.sunColor);
       toonMat.uniforms.uFogColor.value.copy(day.fogColor);
       wind.update(elapsed, rawDt, 0);
-      islandWorld.update(elapsed, rawDt, wind.speed);
+      islandWorld.update(elapsed, rawDt);
       seagulls.update(boat.position, elapsed, rawDt);
-      boat.setAnchored(false);
-      boat.stepPhysics({ ...inputState, steer: 0, throttle: 0, surgePressed: false, hopPressed: false }, rawDt);
-      boat.position.set(0, oceanSampler.sample(0, 0).height + 0.2, 0);
+      boat.stepPhysics(inputState, rawDt);
       boat.updateVisuals(inputState, elapsed, rawDt);
-      camera.position.set(Math.sin(elapsed * 0.22) * 14, 5.2, -13 + Math.cos(elapsed * 0.22) * 4);
-      camera.lookAt(2, 2.2, 20);
+      camera.position.set(Math.sin(elapsed * 0.22) * 18, 7.2, 6 + Math.cos(elapsed * 0.22) * 5);
+      camera.lookAt(0, 3.6, 52);
       renderer.render(scene, camera);
       return;
     }
 
-    if (inputState.mapTogglePressed) {
-      hud.toggleMap(buildSeaChartCtx());
+    // Advance Story Dialogue cleanly without leaking movement/attacks
+    if (hud.isDialogueOpen) {
+      if (inputState.advanceDialoguePressed) {
+        audio.playCrosswindChime();
+        hud.advanceDialogue();
+      }
+      elapsed += rawDt * 0.5;
+      oceanSampler.time = elapsed;
+      const day = sky.update(elapsed, rawDt * 0.5, camera.position);
+      oceanMesh.update(elapsed, player.isActive ? player.position : boat.position, day.sunDir, day.sunColor, day.fogColor);
+      islandWorld.update(elapsed, rawDt);
+      seagulls.update(player.isActive ? player.position : boat.position, elapsed, rawDt);
+      renderer.render(scene, camera);
+      return;
     }
+
+    if (inputState.mapTogglePressed) hud.toggleMap(buildSeaChartCtx());
     if (hud.isMapOpen || hud.isShopOpen) {
       renderer.render(scene, camera);
       return;
@@ -309,8 +368,8 @@ function bootstrap(): void {
     elapsed += dt;
     oceanSampler.time = elapsed;
 
-    wind.update(elapsed, dt, inputState.windShift);
-    islandWorld.update(elapsed, dt, wind.speed);
+    wind.update(elapsed, dt, gameState.mode === 'Sailing' ? inputState.windShift : 0);
+    islandWorld.update(elapsed, dt);
 
     let actionPrompt = '';
 
@@ -368,6 +427,7 @@ function bootstrap(): void {
       const allTargets = tempestBoss.alive ? [...enemyManager.targets, tempestBoss] : enemyManager.targets;
       player.update(inputState, islandWorld, oceanSampler, wind, allTargets, dt, elapsed);
 
+      const npc = islandWorld.findNearbyNpc(player.position);
       const shop = islandWorld.findNearbyShop(player.position);
       const shrine = islandWorld.findNearbyUnlitShrine(player.position);
       const chest = islandWorld.findNearbyClosedChest(player.position);
@@ -375,11 +435,23 @@ function bootstrap(): void {
 
       if (player.isCounterReady) {
         actionPrompt = '⚡ PARRY COUNTER WINDOW — PRESS ATTACK [LMB / J]!';
-      } else if (shop) {
-        actionPrompt = `[F] OPEN ${shop.islandName.toUpperCase()} UPGRADE SHOP`;
+      } else if (npc) {
+        actionPrompt = `[F] TALK TO ${npc.name.toUpperCase()}`;
         if (inputState.interactPressed) {
-          hud.openShop(progression);
+          if (!spokeToElder) {
+            spokeToElder = true;
+            progression.data.gold += 50;
+            progression.save();
+            audio.playTreasureFanfare();
+            hud.startDialogue(STORY_SCRIPTS.elderMarenFirst);
+          } else {
+            audio.playCrosswindChime();
+            hud.startDialogue(STORY_SCRIPTS.elderMarenRepeat);
+          }
         }
+      } else if (shop) {
+        actionPrompt = `[F] HARBOR OUTFITTER SHOP`;
+        if (inputState.interactPressed) hud.openShop(progression);
       } else if (shrine) {
         actionPrompt = `[F] IGNITE ${shrine.islandName.toUpperCase()} WIND BEACON`;
         if (inputState.interactPressed) {
@@ -389,7 +461,12 @@ function bootstrap(): void {
           progression.save();
           player.healFull();
           audio.playWarpMelody();
-          hud.showToast(`${shrine.islandName.toUpperCase()} BEACON LIT! FAST-TRAVEL UNLOCKED [M]`, 2.4);
+          if (!firstBeaconTalkShown) {
+            firstBeaconTalkShown = true;
+            hud.startDialogue(STORY_SCRIPTS.firstBeaconLit);
+          } else {
+            hud.showToast(`${shrine.islandName.toUpperCase()} BEACON LIT! FAST-TRAVEL UNLOCKED [M]`, 2.2);
+          }
           checkVictory();
         }
       } else if (chest) {
@@ -404,12 +481,18 @@ function bootstrap(): void {
           hud.showToast(`FOUND ${chest.rewardLabel.toUpperCase()}!`, 1.8);
         }
       } else if (distToBoat < 14) {
-        actionPrompt = '[F] BOARD BOAT & SET SAIL';
+        actionPrompt = '[F] BOARD BOREAS & SET SAIL';
         if (inputState.interactPressed) {
           player.despawnToBoat();
           boat.setAnchored(false);
           gameState.setMode('Sailing');
-          hud.showToast('BACK AT THE HELM!', 1.1);
+          if (!boardedBoreasOnce) {
+            boardedBoreasOnce = true;
+            audio.playCrosswindChime();
+            hud.startDialogue(STORY_SCRIPTS.firstBoardBoreas);
+          } else {
+            hud.showToast('BACK AT THE HELM!', 1.1);
+          }
         }
       } else if (player.highlightedGrapple) {
         actionPrompt = '[G] GRAPPLE TO GOLDEN RING';
@@ -453,12 +536,14 @@ function bootstrap(): void {
 
     const activePos = gameState.mode === 'OnFoot' ? player.position : boat.position;
     if (gameState.mode === 'Sailing') {
-      sailingCam.update(boat, inputState, oceanSampler, elapsed, dt);
+      sailingCam.update(boat, inputState, oceanSampler, islandWorld, elapsed, dt);
     } else {
-      player.updateCamera(camera, elapsed, dt);
+      player.updateCamera(camera, islandWorld, oceanSampler, elapsed, dt);
     }
 
     const day = sky.update(elapsed, dt, camera.position);
+    sunLight.position.copy(day.sunDir).multiplyScalar(120);
+    sunLight.color.copy(day.sunColor);
     oceanMesh.update(elapsed, activePos, day.sunDir, day.sunColor, day.fogColor);
     toonMat.uniforms.uSunDir.value.copy(day.sunDir);
     toonMat.uniforms.uSunColor.value.copy(day.sunColor);
@@ -470,25 +555,24 @@ function bootstrap(): void {
     windStreaks.update(wind, activePos, dt, boat.isSurging && gameState.mode === 'Sailing');
     seagulls.update(activePos, elapsed, dt);
 
-    // Radar blips across the Great Sea
     const radarBlips: RadarBlip[] = [];
     for (const isl of islandWorld.islands) {
       radarBlips.push({
         dx: isl.center.x - activePos.x,
         dz: isl.center.z - activePos.z,
-        color: isl.style === 'citadel' ? '#FF4B4B' : isl.warpUnlocked ? '#3CF2E6' : '#47BD61',
-        size: isl.style === 'citadel' ? 8.5 : 7.5,
+        color: isl.warpUnlocked ? '#3CF2E6' : '#47BD61',
+        size: 8.5,
       });
     }
     for (const wt of islandWorld.watchtowerPositions) {
-      radarBlips.push({ dx: wt.x - activePos.x, dz: wt.z - activePos.z, color: '#E53D3D', size: 4.5 });
+      radarBlips.push({ dx: wt.x - activePos.x, dz: wt.z - activePos.z, color: '#E53D3D', size: 5.0 });
     }
     if (seaEncounters.serpentAlive) {
-      radarBlips.push({ dx: seaEncounters.serpentHeadPos.x - activePos.x, dz: seaEncounters.serpentHeadPos.z - activePos.z, color: '#FF8B2E', size: 7.0 });
+      radarBlips.push({ dx: seaEncounters.serpentHeadPos.x - activePos.x, dz: seaEncounters.serpentHeadPos.z - activePos.z, color: '#FF8B2E', size: 7.5 });
     }
     for (const site of seaEncounters.treasureSites) {
       if (site.revealed && !site.salvaged) {
-        radarBlips.push({ dx: site.position.x - activePos.x, dz: site.position.z - activePos.z, color: '#FFD147', size: 4.2 });
+        radarBlips.push({ dx: site.position.x - activePos.x, dz: site.position.z - activePos.z, color: '#FFD147', size: 4.5 });
       }
     }
 
@@ -507,6 +591,7 @@ function bootstrap(): void {
     const distToSerpent = activePos.distanceTo(seaEncounters.serpentHeadPos);
     const showTempestBar = tempestEngaged && tempestBoss.alive;
     const showSerpentBar = !showTempestBar && distToSerpent < 155 && seaEncounters.serpentAlive;
+    const litCount = islandWorld.islands.filter((i) => i.shrine.ignited).length;
 
     hud.update(
       {
@@ -525,7 +610,7 @@ function bootstrap(): void {
         maxHearts: player.maxHearts,
         stamina: player.stamina,
         gold: progression.data.gold,
-        beaconsLit: islandWorld.islands.filter((i) => i.shrine.ignited).length,
+        beaconsLit: litCount,
         totalBeacons: islandWorld.islands.length,
         serpentAlive: seaEncounters.serpentAlive,
         tempestAlive: tempestBoss.alive,
@@ -535,6 +620,7 @@ function bootstrap(): void {
         bossHpRatio: showTempestBar ? tempestBoss.hpRatio : seaEncounters.serpentHp / seaEncounters.serpentMaxHp,
         showBossBar: showTempestBar || showSerpentBar,
         dayLabel: day.label,
+        activeQuestText: getActiveQuestText(litCount),
         actionPrompt,
         isCounterReady: player.isCounterReady,
         isGliding: player.isGliding,
@@ -549,4 +635,4 @@ function bootstrap(): void {
   requestAnimationFrame(tick);
 }
 
-bootstrap();
+void bootstrap();

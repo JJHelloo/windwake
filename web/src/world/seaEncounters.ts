@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ProceduralSeaAudio } from '../core/audio';
 import { PALETTE } from '../core/palette';
-import { makeColoredBox } from './islands';
+import { colorizeGeometry, mergeColoredGeometries } from './sculptedMeshes';
 import type { OceanWaveSampler } from './oceanSampler';
 
 export interface SunkenTreasureSite {
@@ -106,39 +106,48 @@ export class SeaEncounters {
       });
     });
 
-    // 3. Giant 12-segment procedural Sea-Serpent Mini-Boss
+    // 3. Sculpted 12-segment sleek curved Sea-Serpent Mini-Boss ("Leviathan of the Wake")
     for (let i = 0; i < 12; i++) {
       const seg = new THREE.Group();
-      const size = i === 0 ? 3.2 : Math.max(1.1, 2.7 - i * 0.14);
-      const body = new THREE.Mesh(
-        makeColoredBox(size, size * 0.9, size * 1.45, i === 0 ? PALETTE.serpentTeal : i % 2 === 0 ? PALETTE.serpentTeal : PALETTE.serpentBelly),
-        this.toonMaterial,
-      );
-      seg.add(body);
+      const parts: THREE.BufferGeometry[] = [];
+      const radius = i === 0 ? 1.85 : Math.max(0.55, 1.65 - i * 0.10);
 
-      const spine = new THREE.Mesh(
-        makeColoredBox(size * 0.25, size * 0.75, size * 0.75, PALETTE.serpentSpine),
-        this.toonMaterial,
-      );
-      spine.position.y = size * 0.65;
-      seg.add(spine);
+      // Smooth tapered organic body hull (Icosahedron / Capsule-like ellipsoid)
+      const hull = new THREE.IcosahedronGeometry(radius, 1);
+      hull.scale(0.95, 0.88, 1.55);
+      parts.push(colorizeGeometry(hull, i % 2 === 0 ? PALETTE.serpentTeal : PALETTE.serpentBelly));
+
+      // Swept pointed dorsal fin
+      const fin = new THREE.ConeGeometry(radius * 0.42, radius * 1.45, 4);
+      fin.scale(0.28, 1.0, 1.15);
+      fin.rotateX(-0.35);
+      fin.translate(0, radius * 1.12, -0.15);
+      parts.push(colorizeGeometry(fin, PALETTE.serpentSpine));
 
       if (i === 0) {
-        // Glowing golden serpent eyes + horns
+        // Sculpted Dragonhead Snout + Curved Golden Horns + Whiskers
+        const snout = new THREE.ConeGeometry(1.35, 3.2, 7);
+        snout.rotateX(Math.PI * 0.5);
+        snout.translate(0, -0.1, 2.3);
+        parts.push(colorizeGeometry(snout, PALETTE.serpentTeal));
+
+        for (const sx of [-1, 1]) {
+          const horn = new THREE.ConeGeometry(0.32, 2.8, 6);
+          horn.rotateX(-0.55);
+          horn.rotateZ(-sx * 0.35);
+          horn.translate(sx * 1.15, 1.85, -0.35);
+          parts.push(colorizeGeometry(horn, PALETTE.surgeGold));
+        }
+
         const eyes = new THREE.Mesh(
-          new THREE.BoxGeometry(size * 0.95, 0.55, 0.4),
+          new THREE.BoxGeometry(2.4, 0.48, 0.35),
           new THREE.MeshBasicMaterial({ color: PALETTE.surgeGold }),
         );
-        eyes.position.set(0, 0.45, size * 0.7);
-        const hornL = new THREE.Mesh(makeColoredBox(0.45, 2.4, 0.45, PALETTE.surgeGold), this.toonMaterial);
-        hornL.position.set(-1.1, 1.7, -0.4);
-        hornL.rotation.z = 0.25;
-        const hornR = new THREE.Mesh(makeColoredBox(0.45, 2.4, 0.45, PALETTE.surgeGold), this.toonMaterial);
-        hornR.position.set(1.1, 1.7, -0.4);
-        hornR.rotation.z = -0.25;
-        seg.add(eyes, hornL, hornR);
+        eyes.position.set(0, 0.52, 1.85);
+        seg.add(eyes);
       }
 
+      seg.add(new THREE.Mesh(mergeColoredGeometries(parts), this.toonMaterial));
       this.group.add(seg);
       this.serpentSegments.push(seg);
     }

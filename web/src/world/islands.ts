@@ -1,5 +1,14 @@
 import * as THREE from 'three';
 import { PALETTE } from '../core/palette';
+import type { AnimatedGltfActor, AssetLibrary } from './assetLibrary';
+import {
+  colorizeGeometry,
+  createNpcMesh,
+  createOutsetCottage,
+  createSculptedPalmTree,
+  createWoodenPier,
+  mergeColoredGeometries,
+} from './sculptedMeshes';
 
 export interface GrappleAnchor {
   id: string;
@@ -40,6 +49,13 @@ export interface HarborShopPoint {
   position: THREE.Vector3;
 }
 
+export interface StoryNpc {
+  id: string;
+  name: string;
+  position: THREE.Vector3;
+  mesh: THREE.Group;
+}
+
 export interface IslandDef {
   id: string;
   name: string;
@@ -47,7 +63,7 @@ export interface IslandDef {
   center: THREE.Vector3;
   radius: number;
   peakHeight: number;
-  style: 'atoll' | 'basalt' | 'arch' | 'forest' | 'windmill' | 'citadel' | 'starlight';
+  style: 'atoll' | 'basalt' | 'arch';
   seed: number;
   dockPosition: THREE.Vector3;
   disembarkPosition: THREE.Vector3;
@@ -69,14 +85,11 @@ export interface IslandWorldResult {
 }
 
 /**
- * Great Sea Archipelago — 7 distinct named Wind-Waker-scale islands + 3 Pirate Sea Watchtowers:
- * 1. Outset Haven (Home cove, lighthouse, Harbor Upgrade Shop)
- * 2. Dragonroost Spire (Volcanic terraced cliffs, 4 grapple rings, updrafts)
- * 3. Sunken Temple Arch (Half-submerged monument arches & colonnade)
- * 4. Emerald Forest Isle (Lush canopy & Great Sacred Tree summit)
- * 5. Windfall Windmill Town (Spinning windmills, cliff bazaar & Upgrade Shop)
- * 6. Starlight Atoll (Distant monolith sanctuary & high-value hoard)
- * 7. Tempest Citadel (Volcanic mini-dungeon arena & Tempest Construct Boss!)
+ * Tight, handcrafted 3-Island + 1 Sea Watchtower Vertical Slice:
+ * 1. Outset Cove — Sunlit home village with cozy cottages, wooden pier, Elder Maren NPC, Harbor Shop, & starter Beacon
+ * 2. Dragonroost Spire — Volcanic stepped cliffs, 4 grapple rings, thermal updrafts, & Tempest Construct summit arena
+ * 3. Sunken Temple Arch — Monumental ancient fluted stone temple arches, colonnade, & Tide Beacon
+ * + Pirate Watchtower stilt fortress in the central sea channel
  */
 export class IslandWorld {
   public readonly group = new THREE.Group();
@@ -86,113 +99,69 @@ export class IslandWorld {
   public readonly chests: TreasureChest[] = [];
   public readonly elevatedDecks: ElevatedDeck[] = [];
   public readonly shopPoints: HarborShopPoint[] = [];
-  public readonly watchtowerPositions: THREE.Vector3[] = [
-    new THREE.Vector3(-68, 0, 128),
-    new THREE.Vector3(245, 0, 45),
-    new THREE.Vector3(-230, 0, -90),
-  ];
+  public readonly npcs: StoryNpc[] = [];
+  public readonly watchtowerPositions: THREE.Vector3[] = [new THREE.Vector3(-68, 0, 148)];
+
+  public readonly outsetPierSpawn = new THREE.Vector3(0, 1.4, 34);
+  public readonly outsetBoatStartPos = new THREE.Vector3(5.2, 0.4, 24);
 
   private readonly beaconCrystals: THREE.Mesh[] = [];
-  private readonly windmillRotors: THREE.Group[] = [];
+  private readonly npcMarkers: THREE.Object3D[] = [];
+  private readonly animatedNpcs: AnimatedGltfActor[] = [];
   private readonly updraftRings: { ring: THREE.Mesh; baseY: number; height: number; phase: number }[] = [];
 
-  constructor(private readonly toonMaterial: THREE.Material) {
+  constructor(
+    private readonly toonMaterial: THREE.Material,
+    private readonly assets: AssetLibrary,
+  ) {
     this.buildIsland({
-      id: 'outset-haven',
-      name: 'Outset Haven',
-      subtitle: 'Home Cove & Harbor Shop',
-      center: new THREE.Vector3(24, 0, 108),
+      id: 'outset-cove',
+      name: 'Outset Cove',
+      subtitle: 'Home Village & Pier',
+      center: new THREE.Vector3(0, 0, 82),
       radius: 46,
-      peakHeight: 16.5,
+      peakHeight: 16.0,
       style: 'atoll',
       seed: 1.3,
-      dockOffset: new THREE.Vector3(0, 0, -50),
-      beachOffset: new THREE.Vector3(0, 0, -35),
+      dockOffset: new THREE.Vector3(5.2, 0, -58),
+      beachOffset: new THREE.Vector3(0, 0, -40),
     });
 
     this.buildIsland({
       id: 'dragonroost-spire',
       name: 'Dragonroost Spire',
-      subtitle: 'Volcanic Grapple Cliffs',
-      center: new THREE.Vector3(195, 0, 225),
-      radius: 54,
-      peakHeight: 33.0,
+      subtitle: 'Volcanic Cliffs & Summit Arena',
+      center: new THREE.Vector3(178, 0, 232),
+      radius: 56,
+      peakHeight: 30.0,
       style: 'basalt',
       seed: 2.9,
-      dockOffset: new THREE.Vector3(-44, 0, -36),
-      beachOffset: new THREE.Vector3(-32, 0, -25),
+      dockOffset: new THREE.Vector3(-52, 0, -44),
+      beachOffset: new THREE.Vector3(-34, 0, -28),
     });
 
     this.buildIsland({
       id: 'sunken-arch',
       name: 'Sunken Temple Arch',
-      subtitle: 'Flooded Ancient Colonnade',
-      center: new THREE.Vector3(-170, 0, 225),
+      subtitle: 'Ancient Sea Colonnade',
+      center: new THREE.Vector3(-164, 0, 224),
       radius: 50,
       peakHeight: 20.5,
       style: 'arch',
       seed: 4.7,
-      dockOffset: new THREE.Vector3(38, 0, -38),
-      beachOffset: new THREE.Vector3(27, 0, -27),
+      dockOffset: new THREE.Vector3(44, 0, -44),
+      beachOffset: new THREE.Vector3(28, 0, -28),
     });
 
-    this.buildIsland({
-      id: 'windfall-town',
-      name: 'Windfall Isle',
-      subtitle: 'Windmill Cliff & Bazaar',
-      center: new THREE.Vector3(275, 0, -110),
-      radius: 52,
-      peakHeight: 24.0,
-      style: 'windmill',
-      seed: 6.2,
-      dockOffset: new THREE.Vector3(-46, 0, 24),
-      beachOffset: new THREE.Vector3(-34, 0, 18),
-    });
-
-    this.buildIsland({
-      id: 'emerald-forest',
-      name: 'Emerald Forest Isle',
-      subtitle: 'Sacred Canopy & Updrafts',
-      center: new THREE.Vector3(-250, 0, -185),
-      radius: 56,
-      peakHeight: 25.0,
-      style: 'forest',
-      seed: 8.4,
-      dockOffset: new THREE.Vector3(44, 0, 38),
-      beachOffset: new THREE.Vector3(32, 0, 27),
-    });
-
-    this.buildIsland({
-      id: 'starlight-atoll',
-      name: 'Starlight Atoll',
-      subtitle: 'Monolith Ring Sanctuary',
-      center: new THREE.Vector3(45, 0, -310),
-      radius: 44,
-      peakHeight: 15.0,
-      style: 'starlight',
-      seed: 10.1,
-      dockOffset: new THREE.Vector3(0, 0, 48),
-      beachOffset: new THREE.Vector3(0, 0, 34),
-    });
-
-    this.buildIsland({
-      id: 'tempest-citadel',
-      name: 'Tempest Citadel',
-      subtitle: 'Vault of the Gale · Boss Arena',
-      center: new THREE.Vector3(-195, 0, 430),
-      radius: 60,
-      peakHeight: 28.0,
-      style: 'citadel',
-      seed: 12.6,
-      dockOffset: new THREE.Vector3(42, 0, -48),
-      beachOffset: new THREE.Vector3(30, 0, -35),
-    });
-
-    this.watchtowerPositions.forEach((pos, idx) => this.buildPirateWatchtower(pos, idx));
+    this.buildPirateWatchtower(this.watchtowerPositions[0], 0);
   }
 
-  get citadelIsland(): IslandDef {
-    return this.islands.find((i) => i.id === 'tempest-citadel') ?? this.islands[0];
+  get bossIsland(): IslandDef {
+    return this.islands[1]; // Dragonroost Spire summit hosts the Tempest Construct Boss!
+  }
+
+  getIslandCoastUniforms(): THREE.Vector4[] {
+    return this.islands.map((isl) => new THREE.Vector4(isl.center.x, isl.center.z, isl.radius * 0.96, isl.seed));
   }
 
   sampleGround(x: number, z: number): IslandWorldResult {
@@ -204,7 +173,6 @@ export class IslandWorld {
       const dz = z - isl.center.z;
       const maxR = isl.radius + 14;
       if (dx * dx + dz * dz > maxR * maxR) continue;
-
       const h = evalIslandHeight(isl, x, z);
       if (h > bestHeight) {
         bestHeight = h;
@@ -226,7 +194,8 @@ export class IslandWorld {
       const dx = boatPos.x - isl.center.x;
       const dz = boatPos.z - isl.center.z;
       const dist = Math.hypot(dx, dz);
-      const minBoatDist = isl.radius * 0.84;
+      // Generous outer clearance matching visual sandy shoreline so boat & camera NEVER clip hills!
+      const minBoatDist = isl.radius * 1.06;
       if (dist < minBoatDist && dist > 0.01) {
         const nx = dx / dist;
         const nz = dz / dist;
@@ -244,11 +213,11 @@ export class IslandWorld {
       const tdx = boatPos.x - wt.x;
       const tdz = boatPos.z - wt.z;
       const tDist = Math.hypot(tdx, tdz);
-      if (tDist < 9.5 && tDist > 0.01) {
+      if (tDist < 10.5 && tDist > 0.01) {
         const nx = tdx / tDist;
         const nz = tdz / tDist;
-        boatPos.x = wt.x + nx * 9.5;
-        boatPos.z = wt.z + nz * 9.5;
+        boatPos.x = wt.x + nx * 10.5;
+        boatPos.z = wt.z + nz * 10.5;
         const inward = boatVel.x * nx + boatVel.z * nz;
         if (inward < 0) {
           boatVel.x -= nx * inward * 1.1;
@@ -264,10 +233,10 @@ export class IslandWorld {
       const dx = boatPos.x - isl.center.x;
       const dz = boatPos.z - isl.center.z;
       const dist = Math.hypot(dx, dz);
-      if (dist <= isl.radius + 26) {
+      if (dist <= isl.radius + 28) {
         const dirX = dx / Math.max(0.01, dist);
         const dirZ = dz / Math.max(0.01, dist);
-        const beachR = isl.radius * 0.72;
+        const beachR = isl.radius * 0.78;
         const lx = isl.center.x + dirX * beachR;
         const lz = isl.center.z + dirZ * beachR;
         const ly = Math.max(1.2, evalIslandHeight(isl, lx, lz) + 0.25);
@@ -281,12 +250,19 @@ export class IslandWorld {
 
   findNearbyWatchtower(boatPos: THREE.Vector3): THREE.Vector3 | null {
     for (const wt of this.watchtowerPositions) {
-      if (boatPos.distanceTo(wt) < 24) return wt;
+      if (boatPos.distanceTo(wt) < 25) return wt;
     }
     return null;
   }
 
-  findNearbyShop(pos: THREE.Vector3, maxDist = 8.5): HarborShopPoint | null {
+  findNearbyNpc(pos: THREE.Vector3, maxDist = 5.5): StoryNpc | null {
+    for (const npc of this.npcs) {
+      if (pos.distanceTo(npc.position) <= maxDist) return npc;
+    }
+    return null;
+  }
+
+  findNearbyShop(pos: THREE.Vector3, maxDist = 7.5): HarborShopPoint | null {
     for (const s of this.shopPoints) {
       if (pos.distanceTo(s.position) <= maxDist) return s;
     }
@@ -321,8 +297,8 @@ export class IslandWorld {
 
     const beamMat = shrine.beamMesh.material as THREE.MeshBasicMaterial;
     beamMat.color.copy(PALETTE.runeCyan);
-    beamMat.opacity = 0.52;
-    shrine.beamMesh.scale.set(1.35, 1.0, 1.35);
+    beamMat.opacity = 0.50;
+    shrine.beamMesh.scale.set(1.3, 1.0, 1.3);
     (shrine.crystalMesh.material as THREE.MeshBasicMaterial).color.copy(PALETTE.runeCyan);
   }
 
@@ -352,7 +328,7 @@ export class IslandWorld {
     return 0;
   }
 
-  update(time: number, dt: number, windSpeed = 12): void {
+  update(time: number, dt: number): void {
     for (const c of this.beaconCrystals) {
       c.rotation.y += dt * 1.4;
       c.position.y += Math.sin(time * 2.8 + c.position.x) * dt * 0.22;
@@ -360,8 +336,12 @@ export class IslandWorld {
     for (const a of this.grappleAnchors) {
       a.ringMesh.rotation.y += dt * 1.9;
     }
-    for (const rotor of this.windmillRotors) {
-      rotor.rotation.z -= dt * (0.65 + windSpeed * 0.08);
+    for (const m of this.npcMarkers) {
+      m.rotation.y += dt * 2.2;
+      m.position.y = 2.55 + Math.sin(time * 3.5) * 0.16;
+    }
+    for (const npcActor of this.animatedNpcs) {
+      npcActor.update(dt);
     }
     for (const r of this.updraftRings) {
       const cycle = (time * 0.55 + r.phase) % 1;
@@ -403,86 +383,94 @@ export class IslandWorld {
     this.group.add(new THREE.Mesh(buildIslandTerrainGeometry(tempDef), this.toonMaterial));
 
     const summitY = evalIslandHeight(tempDef, spec.center.x, spec.center.z);
-    const shrinePos = spec.style === 'citadel'
-      ? new THREE.Vector3(spec.center.x, summitY, spec.center.z + 22)
+    const shrinePos = spec.style === 'basalt'
+      ? new THREE.Vector3(spec.center.x, summitY, spec.center.z + 18)
       : new THREE.Vector3(spec.center.x, summitY, spec.center.z);
     shrinePos.y = evalIslandHeight(tempDef, shrinePos.x, shrinePos.z);
     tempDef.shrine = this.createWindBeaconShrine(spec.id, spec.name, shrinePos);
 
     if (spec.style === 'atoll') {
-      this.addPalmTrees(tempDef, 7);
-      this.addRuinArch(new THREE.Vector3(spec.center.x, evalIslandHeight(tempDef, spec.center.x, spec.center.z - 22), spec.center.z - 22), 0);
-      this.addHarborShopStall(spec.id, spec.name, new THREE.Vector3(spec.center.x - 10, evalIslandHeight(tempDef, spec.center.x - 10, spec.center.z - 28), spec.center.z - 28), 0.3);
-      this.addGrappleAnchor(`${spec.id}-g1`, new THREE.Vector3(spec.center.x + 12, summitY - 4.2, spec.center.z - 16));
-      this.addGrappleAnchor(`${spec.id}-g2`, new THREE.Vector3(spec.center.x - 8, summitY + 2.8, spec.center.z - 6));
-      this.addWindUpdraft(new THREE.Vector3(spec.center.x + 19, evalIslandHeight(tempDef, spec.center.x + 19, spec.center.z - 12), spec.center.z - 12), 5.5, 22, 16);
-      this.addTreasureChest(`${spec.id}-chest`, new THREE.Vector3(spec.center.x - 16, evalIslandHeight(tempDef, spec.center.x - 16, spec.center.z + 10), spec.center.z + 10), 120, 'Sunlit Relic (+120G)');
+      // Cozy Outset Village: wooden pier, cottages, Elder Maren NPC, Outfitter Shop, curved palms!
+      const pierOrigin = new THREE.Vector3(0, 0.25, 40);
+      const pier = createWoodenPier(this.toonMaterial, 16);
+      pier.position.copy(pierOrigin);
+      this.group.add(pier);
+      this.elevatedDecks.push({ center: new THREE.Vector3(0, 0, 33), halfWidth: 2.0, halfDepth: 9.0, topY: 1.25 });
+
+      // Elder Maren standing cleanly on the wooden pier planks (rigged KayKit Mage!)
+      const elderPos = new THREE.Vector3(0.3, 1.25, 38.0);
+      const elderGroup = new THREE.Group();
+      elderGroup.position.copy(elderPos);
+      elderGroup.rotation.y = Math.PI;
+      const elderActor = this.assets.createAnimatedActor('elder', 1.95);
+      if (elderActor) {
+        elderGroup.add(elderActor.root);
+        this.animatedNpcs.push(elderActor);
+      } else {
+        elderGroup.add(createNpcMesh(this.toonMaterial, PALETTE.oceanDeep, PALETTE.sailCrimson));
+      }
+      const elderMarker = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.24, 0),
+        new THREE.MeshBasicMaterial({ color: PALETTE.surgeGold }),
+      );
+      elderMarker.position.y = 2.55;
+      elderGroup.add(elderMarker);
+      this.npcMarkers.push(elderMarker);
+      this.group.add(elderGroup);
+      this.npcs.push({ id: 'elder-maren', name: 'Elder Maren', position: elderPos, mesh: elderGroup });
+
+      // Studio-quality KayKit Medieval Cottages & Lighthouse Tower framing Outset Village!
+      const cot1Pos = new THREE.Vector3(-13.5, evalIslandHeight(tempDef, -13.5, 52) - 0.15, 52);
+      const cot1 = this.assets.createStaticProp('home_red', 7.4, true) ?? createOutsetCottage(this.toonMaterial, PALETTE.sailCrimson);
+      cot1.position.copy(cot1Pos);
+      cot1.rotation.y = 2.6;
+      this.group.add(cot1);
+
+      const cot2Pos = new THREE.Vector3(14.5, evalIslandHeight(tempDef, 14.5, 54) - 0.15, 54);
+      const cot2 = this.assets.createStaticProp('home_blue', 7.2, true) ?? createOutsetCottage(this.toonMaterial, PALETTE.oceanMid);
+      cot2.position.copy(cot2Pos);
+      cot2.rotation.y = -2.5;
+      this.group.add(cot2);
+
+      // Outset Cliffside Watchtower / Lighthouse
+      const lhPos = new THREE.Vector3(16, evalIslandHeight(tempDef, 16, 86) - 0.2, 86);
+      const lh = this.assets.createStaticProp('tower', 12.5, true);
+      if (lh) {
+        lh.position.copy(lhPos);
+        this.group.add(lh);
+      }
+
+      // Harbor Outfitter Stall right by the village beach
+      this.addHarborShopStall(spec.id, spec.name, new THREE.Vector3(-9, evalIslandHeight(tempDef, -9, 44), 44), 2.8);
+
+      this.addSculptedPalms(tempDef, 9);
+      this.addSculptedRuinArch(new THREE.Vector3(0, evalIslandHeight(tempDef, 0, 62), 62), 0);
+      this.addGrappleAnchor(`${spec.id}-g1`, new THREE.Vector3(13, summitY - 3.6, 68));
+      this.addGrappleAnchor(`${spec.id}-g2`, new THREE.Vector3(-9, summitY + 2.8, 76));
+      this.addWindUpdraft(new THREE.Vector3(19, evalIslandHeight(tempDef, 19, 72), 72), 5.8, 22, 16);
+      this.addTreasureChest(`${spec.id}-chest`, new THREE.Vector3(-16, evalIslandHeight(tempDef, -16, 92), 92), 150, 'Outset Family Heirloom (+150G)');
     } else if (spec.style === 'basalt') {
-      const ringAngles = [-2.4, -1.7, -0.9, -0.2];
+      // Dragonroost Spire: Volcanic grapple rings + 4 arena pillars + twin thermal updrafts
+      const ringAngles = [-2.5, -1.75, -0.95, -0.25];
       ringAngles.forEach((ang, idx) => {
-        const r = spec.radius * (0.58 - idx * 0.13);
+        const r = spec.radius * (0.60 - idx * 0.12);
         const gx = spec.center.x + Math.cos(ang) * r;
         const gz = spec.center.z + Math.sin(ang) * r;
         this.addGrappleAnchor(`${spec.id}-g${idx}`, new THREE.Vector3(gx, evalIslandHeight(tempDef, gx, gz) + 3.4, gz));
       });
-      this.addWindUpdraft(new THREE.Vector3(spec.center.x - 24, evalIslandHeight(tempDef, spec.center.x - 24, spec.center.z - 16), spec.center.z - 16), 6.2, 34, 18);
-      this.addWindUpdraft(new THREE.Vector3(spec.center.x + 18, evalIslandHeight(tempDef, spec.center.x + 18, spec.center.z + 14), spec.center.z + 14), 5.8, 30, 17);
-      this.addRuinArch(new THREE.Vector3(spec.center.x, summitY, spec.center.z - 8), 0.4);
-      this.addTreasureChest(`${spec.id}-chest`, new THREE.Vector3(spec.center.x + 11, evalIslandHeight(tempDef, spec.center.x + 11, spec.center.z - 6), spec.center.z - 6), 200, 'Dragon Crest (+200G)');
-    } else if (spec.style === 'arch') {
-      this.addPalmTrees(tempDef, 4);
-      this.addRuinArch(new THREE.Vector3(spec.center.x + 22, 1.5, spec.center.z - 24), -0.7, 1.85);
-      this.addRuinArch(new THREE.Vector3(spec.center.x - 18, evalIslandHeight(tempDef, spec.center.x - 18, spec.center.z - 12), spec.center.z - 12), 0.5, 1.35);
-      this.addGrappleAnchor(`${spec.id}-g1`, new THREE.Vector3(spec.center.x + 14, evalIslandHeight(tempDef, spec.center.x + 14, spec.center.z - 14) + 4.2, spec.center.z - 14));
+      this.addWindUpdraft(new THREE.Vector3(spec.center.x - 24, evalIslandHeight(tempDef, spec.center.x - 24, spec.center.z - 18), spec.center.z - 18), 6.2, 34, 18);
+      this.addWindUpdraft(new THREE.Vector3(spec.center.x + 20, evalIslandHeight(tempDef, spec.center.x + 20, spec.center.z + 12), spec.center.z + 12), 5.8, 30, 17);
+      this.addSculptedRuinArch(new THREE.Vector3(spec.center.x, summitY, spec.center.z - 14), 0.25, 1.3);
+      this.addTreasureChest(`${spec.id}-chest`, new THREE.Vector3(spec.center.x + 14, evalIslandHeight(tempDef, spec.center.x + 14, spec.center.z - 8), spec.center.z - 8), 240, 'Dragon Crest (+240G)');
+    } else {
+      // Sunken Temple Arch: Monumental fluted stone arches & curved palms
+      this.addSculptedPalms(tempDef, 6);
+      this.addSculptedRuinArch(new THREE.Vector3(spec.center.x + 20, 1.5, spec.center.z - 22), -0.7, 1.85);
+      this.addSculptedRuinArch(new THREE.Vector3(spec.center.x - 16, evalIslandHeight(tempDef, spec.center.x - 16, spec.center.z - 10), spec.center.z - 10), 0.5, 1.35);
+      this.addGrappleAnchor(`${spec.id}-g1`, new THREE.Vector3(spec.center.x + 14, evalIslandHeight(tempDef, spec.center.x + 14, spec.center.z - 14) + 4.0, spec.center.z - 14));
       this.addGrappleAnchor(`${spec.id}-g2`, new THREE.Vector3(spec.center.x - 6, summitY + 3.0, spec.center.z + 8));
-      this.addWindUpdraft(new THREE.Vector3(spec.center.x + 15, evalIslandHeight(tempDef, spec.center.x + 15, spec.center.z + 15), spec.center.z + 15), 5.8, 26, 17);
-      this.addTreasureChest(`${spec.id}-chest`, new THREE.Vector3(spec.center.x - 14, evalIslandHeight(tempDef, spec.center.x - 14, spec.center.z + 12), spec.center.z + 12), 180, 'Tide Ruby (+180G)');
-    } else if (spec.style === 'windmill') {
-      // Windfall Isle: Iconic spinning lighthouse windmill + colorful village cottages + Bazaar Shop!
-      this.addWindmillTower(new THREE.Vector3(spec.center.x + 10, evalIslandHeight(tempDef, spec.center.x + 10, spec.center.z - 8), spec.center.z - 8));
-      this.addWindmillTower(new THREE.Vector3(spec.center.x - 16, evalIslandHeight(tempDef, spec.center.x - 16, spec.center.z + 10), spec.center.z + 10), 0.78);
-      this.addHarborShopStall(spec.id, spec.name, new THREE.Vector3(spec.center.x - 24, evalIslandHeight(tempDef, spec.center.x - 24, spec.center.z + 10), spec.center.z + 10), -1.1);
-      this.addGrappleAnchor(`${spec.id}-g1`, new THREE.Vector3(spec.center.x - 14, evalIslandHeight(tempDef, spec.center.x - 14, spec.center.z - 12) + 4.5, spec.center.z - 12));
-      this.addGrappleAnchor(`${spec.id}-g2`, new THREE.Vector3(spec.center.x + 6, summitY + 3.5, spec.center.z + 8));
-      this.addWindUpdraft(new THREE.Vector3(spec.center.x + 22, evalIslandHeight(tempDef, spec.center.x + 22, spec.center.z + 12), spec.center.z + 12), 6.0, 28, 17);
-      this.addTreasureChest(`${spec.id}-chest`, new THREE.Vector3(spec.center.x + 16, evalIslandHeight(tempDef, spec.center.x + 16, spec.center.z + 14), spec.center.z + 14), 220, 'Windfall Emerald (+220G)');
-    } else if (spec.style === 'forest') {
-      // Emerald Forest Isle: Giant Sacred Tree canopy + lush woods + glide updrafts
-      this.addGiantSacredTree(new THREE.Vector3(spec.center.x - 10, evalIslandHeight(tempDef, spec.center.x - 10, spec.center.z - 8), spec.center.z - 8));
-      this.addPalmTrees(tempDef, 10);
-      this.addGrappleAnchor(`${spec.id}-g1`, new THREE.Vector3(spec.center.x + 18, evalIslandHeight(tempDef, spec.center.x + 18, spec.center.z + 14) + 5.0, spec.center.z + 14));
-      this.addGrappleAnchor(`${spec.id}-g2`, new THREE.Vector3(spec.center.x - 4, summitY + 3.2, spec.center.z + 10));
-      this.addWindUpdraft(new THREE.Vector3(spec.center.x + 14, evalIslandHeight(tempDef, spec.center.x + 14, spec.center.z - 18), spec.center.z - 18), 6.5, 32, 18);
-      this.addTreasureChest(`${spec.id}-chest`, new THREE.Vector3(spec.center.x - 18, evalIslandHeight(tempDef, spec.center.x - 18, spec.center.z + 12), spec.center.z + 12), 210, 'Forest Amber (+210G)');
-    } else if (spec.style === 'starlight') {
-      // Starlight Atoll: Ring of 6 glowing monolith pillars
-      for (let m = 0; m < 6; m++) {
-        const a = (m / 6) * Math.PI * 2;
-        const mx = spec.center.x + Math.cos(a) * 18;
-        const mz = spec.center.z + Math.sin(a) * 18;
-        const my = evalIslandHeight(tempDef, mx, mz);
-        const pillar = new THREE.Mesh(makeColoredBox(2.0, 9.5, 2.0, PALETTE.ruinStone), this.toonMaterial);
-        pillar.position.set(mx, my + 4.5, mz);
-        this.group.add(pillar);
-        if (m % 2 === 0) this.addGrappleAnchor(`${spec.id}-g${m}`, new THREE.Vector3(mx, my + 9.5, mz));
-      }
-      this.addWindUpdraft(new THREE.Vector3(spec.center.x + 12, evalIslandHeight(tempDef, spec.center.x + 12, spec.center.z + 20), spec.center.z + 20), 5.5, 24, 16);
-      this.addTreasureChest(`${spec.id}-chest`, new THREE.Vector3(spec.center.x, evalIslandHeight(tempDef, spec.center.x, spec.center.z + 12), spec.center.z + 12), 280, 'Starlight Sapphire (+280G)');
-    } else if (spec.style === 'citadel') {
-      // Tempest Citadel: Flat monumental boss arena ringed by 4 towering grapple pillars & updrafts!
-      for (let c = 0; c < 4; c++) {
-        const a = (c / 4) * Math.PI * 2 + Math.PI * 0.25;
-        const px = spec.center.x + Math.cos(a) * 24;
-        const pz = spec.center.z + Math.sin(a) * 24;
-        const py = evalIslandHeight(tempDef, px, pz);
-        const col = new THREE.Mesh(makeColoredBox(3.0, 14.0, 3.0, PALETTE.basaltDark), this.toonMaterial);
-        col.position.set(px, py + 6.5, pz);
-        this.group.add(col);
-        this.addGrappleAnchor(`${spec.id}-g${c}`, new THREE.Vector3(px, py + 12.2, pz));
-      }
-      this.addWindUpdraft(new THREE.Vector3(spec.center.x + 26, evalIslandHeight(tempDef, spec.center.x + 26, spec.center.z - 18), spec.center.z - 18), 6.5, 34, 19);
-      this.addWindUpdraft(new THREE.Vector3(spec.center.x - 26, evalIslandHeight(tempDef, spec.center.x - 26, spec.center.z - 18), spec.center.z - 18), 6.5, 34, 19);
-      this.addTreasureChest(`${spec.id}-chest`, new THREE.Vector3(spec.center.x - 14, evalIslandHeight(tempDef, spec.center.x - 14, spec.center.z + 18), spec.center.z + 18), 350, 'Tempest Crown (+350G)');
+      this.addWindUpdraft(new THREE.Vector3(spec.center.x + 16, evalIslandHeight(tempDef, spec.center.x + 16, spec.center.z + 14), spec.center.z + 14), 5.8, 26, 17);
+      this.addTreasureChest(`${spec.id}-chest`, new THREE.Vector3(spec.center.x - 14, evalIslandHeight(tempDef, spec.center.x - 14, spec.center.z + 12), spec.center.z + 12), 200, 'Tide Ruby (+200G)');
     }
 
     this.islands.push(tempDef);
@@ -490,29 +478,23 @@ export class IslandWorld {
 
   private buildPirateWatchtower(pos: THREE.Vector3, idx: number): void {
     const deckY = 10.2;
-    const towerGroup = new THREE.Group();
-    towerGroup.position.set(pos.x, 0, pos.z);
+    const parts: THREE.BufferGeometry[] = [];
 
-    const stiltGeom = makeColoredBox(0.95, 16, 0.95, PALETTE.hullKeel);
     for (const [ox, oz] of [[-4.5, -4.5], [4.5, -4.5], [-4.5, 4.5], [4.5, 4.5]]) {
-      const leg = new THREE.Mesh(stiltGeom, this.toonMaterial);
-      leg.position.set(ox, 4.0, oz);
-      towerGroup.add(leg);
+      const leg = new THREE.CylinderGeometry(0.45, 0.58, 16, 7);
+      leg.translate(ox, 4.0, oz);
+      parts.push(colorizeGeometry(leg, PALETTE.hullKeel));
     }
+    const deck = new THREE.BoxGeometry(12.2, 1.1, 12.2); deck.translate(0, deckY - 0.55, 0);
+    parts.push(colorizeGeometry(deck, PALETTE.woodTower));
+    const pole = new THREE.CylinderGeometry(0.16, 0.2, 8.5, 7); pole.translate(-4.6, deckY + 4.2, -4.6);
+    parts.push(colorizeGeometry(pole, PALETTE.hullTrim));
+    const flag = new THREE.ConeGeometry(1.1, 3.6, 4); flag.scale(0.15, 1, 1); flag.rotateZ(-Math.PI * 0.5); flag.translate(-2.8, deckY + 7.2, -4.6);
+    parts.push(colorizeGeometry(flag, PALETTE.sailCrimson));
 
-    const deckMesh = new THREE.Mesh(makeColoredBox(12.2, 1.1, 12.2, PALETTE.woodTower), this.toonMaterial);
-    deckMesh.position.set(0, deckY - 0.55, 0);
-    towerGroup.add(deckMesh);
-
-    const railGeom = makeColoredBox(12.4, 1.2, 0.6, PALETTE.hullCedar);
-    const r1 = new THREE.Mesh(railGeom, this.toonMaterial); r1.position.set(0, deckY + 0.6, -5.8);
-    const r2 = new THREE.Mesh(railGeom, this.toonMaterial); r2.position.set(0, deckY + 0.6, 5.8);
-    const pole = new THREE.Mesh(makeColoredBox(0.35, 8.5, 0.35, PALETTE.hullTrim), this.toonMaterial);
-    pole.position.set(-4.6, deckY + 4.2, -4.6);
-    const flag = new THREE.Mesh(makeColoredBox(3.4, 1.8, 0.14, PALETTE.sailCrimson), this.toonMaterial);
-    flag.position.set(-2.9, deckY + 7.2, -4.6);
-    towerGroup.add(r1, r2, pole, flag);
-    this.group.add(towerGroup);
+    const tower = new THREE.Mesh(mergeColoredGeometries(parts), this.toonMaterial);
+    tower.position.set(pos.x, 0, pos.z);
+    this.group.add(tower);
 
     this.elevatedDecks.push({ center: pos.clone(), halfWidth: 6.1, halfDepth: 6.1, topY: deckY });
     this.addGrappleAnchor(`watchtower-g-${idx}`, new THREE.Vector3(pos.x + 5.6, deckY + 2.6, pos.z - 5.2));
@@ -524,90 +506,53 @@ export class IslandWorld {
     stall.position.copy(pos);
     stall.rotation.y = yaw;
 
-    const counter = new THREE.Mesh(makeColoredBox(4.2, 1.3, 2.0, PALETTE.hullCedar), this.toonMaterial);
-    counter.position.y = 0.65;
-    const awning = new THREE.Mesh(makeColoredBox(4.8, 0.35, 2.8, PALETTE.sailCrimson), this.toonMaterial);
-    awning.position.set(0, 3.3, 0.1);
-    awning.rotation.x = 0.18;
-    const stripe = new THREE.Mesh(makeColoredBox(1.8, 0.38, 2.85, PALETTE.surgeGold), this.toonMaterial);
-    stripe.position.set(0, 3.32, 0.1);
-    stripe.rotation.x = 0.18;
-    const postL = new THREE.Mesh(makeColoredBox(0.24, 3.2, 0.24, PALETTE.hullTrim), this.toonMaterial);
-    postL.position.set(-1.9, 1.6, 0.8);
-    const postR = new THREE.Mesh(makeColoredBox(0.24, 3.2, 0.24, PALETTE.hullTrim), this.toonMaterial);
-    postR.position.set(1.9, 1.6, 0.8);
-    // Friendly shopkeeper silhouette
-    const keeper = new THREE.Mesh(makeColoredBox(0.65, 1.35, 0.55, PALETTE.oceanShallow), this.toonMaterial);
-    keeper.position.set(0, 1.55, -0.35);
-    const lantern = new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), new THREE.MeshBasicMaterial({ color: PALETTE.surgeGold }));
-    lantern.position.set(0, 4.4, 0.2);
-
-    stall.add(counter, awning, stripe, postL, postR, keeper, lantern);
-    this.group.add(stall);
-    this.shopPoints.push({ islandId, islandName, position: pos.clone() });
-  }
-
-  private addWindmillTower(pos: THREE.Vector3, yaw = 0): void {
-    const tower = new THREE.Group();
-    tower.position.copy(pos);
-    tower.rotation.y = yaw;
-
-    const body = new THREE.Mesh(makeColoredBox(4.4, 13.5, 4.4, PALETTE.sailCream), this.toonMaterial);
-    body.position.y = 6.5;
-    const roof = new THREE.Mesh(makeColoredBox(5.2, 2.2, 5.2, PALETTE.sailCrimson), this.toonMaterial);
-    roof.position.y = 14.2;
-
-    const rotor = new THREE.Group();
-    rotor.position.set(0, 11.4, 2.45);
-    const hub = new THREE.Mesh(makeColoredBox(0.9, 0.9, 0.9, PALETTE.surgeGold), this.toonMaterial);
-    rotor.add(hub);
-    for (let i = 0; i < 4; i++) {
-      const bladePivot = new THREE.Group();
-      bladePivot.rotation.z = (i * Math.PI) / 2;
-      const spar = new THREE.Mesh(makeColoredBox(0.3, 6.2, 0.22, PALETTE.hullCedar), this.toonMaterial);
-      spar.position.y = 3.1;
-      const sail = new THREE.Mesh(makeColoredBox(1.55, 4.8, 0.12, PALETTE.sailCream), this.toonMaterial);
-      sail.position.set(0.75, 3.4, 0.08);
-      bladePivot.add(spar, sail);
-      rotor.add(bladePivot);
+    const marketProp = this.assets.createStaticProp('market', 5.2, true);
+    if (marketProp) {
+      stall.add(marketProp);
+    } else {
+      const parts: THREE.BufferGeometry[] = [];
+      const counter = new THREE.BoxGeometry(4.0, 1.2, 1.8); counter.translate(0, 0.6, 0);
+      const awning = new THREE.BoxGeometry(4.6, 0.28, 2.6); awning.rotateX(0.18); awning.translate(0, 3.2, 0.1);
+      parts.push(colorizeGeometry(counter, PALETTE.hullCedar), colorizeGeometry(awning, PALETTE.sailCrimson));
+      stall.add(new THREE.Mesh(mergeColoredGeometries(parts), this.toonMaterial));
     }
 
-    tower.add(body, roof, rotor);
-    this.group.add(tower);
-    this.windmillRotors.push(rotor);
-  }
+    const keeperActor = this.assets.createAnimatedActor('elder', 1.8);
+    if (keeperActor) {
+      keeperActor.root.position.set(0, 0, 1.5);
+      stall.add(keeperActor.root);
+      this.animatedNpcs.push(keeperActor);
+    }
 
-  private addGiantSacredTree(pos: THREE.Vector3): void {
-    const tree = new THREE.Group();
-    tree.position.copy(pos);
-    const trunk = new THREE.Mesh(makeColoredBox(5.8, 16.0, 5.8, PALETTE.hullCedar), this.toonMaterial);
-    trunk.position.y = 7.5;
-    const canopyA = new THREE.Mesh(makeColoredBox(18.0, 6.5, 18.0, PALETTE.grassLush), this.toonMaterial);
-    canopyA.position.y = 16.5;
-    const canopyB = new THREE.Mesh(makeColoredBox(13.0, 5.0, 13.0, PALETTE.grassBright), this.toonMaterial);
-    canopyB.position.y = 21.5;
-    tree.add(trunk, canopyA, canopyB);
-    this.group.add(tree);
+    this.group.add(stall);
+    this.shopPoints.push({ islandId, islandName, position: pos.clone() });
   }
 
   private createWindBeaconShrine(islandId: string, islandName: string, pos: THREE.Vector3): WindBeaconShrine {
     const shrineGroup = new THREE.Group();
     shrineGroup.position.copy(pos);
 
-    const base = new THREE.Mesh(makeColoredBox(5.2, 1.1, 5.2, PALETTE.ruinStone), this.toonMaterial);
-    base.position.y = 0.55;
-    const pillar = new THREE.Mesh(makeColoredBox(2.2, 3.8, 2.2, PALETTE.ruinStone), this.toonMaterial);
-    pillar.position.y = 2.8;
-    const crystalMesh = new THREE.Mesh(new THREE.OctahedronGeometry(1.15, 0), new THREE.MeshBasicMaterial({ color: PALETTE.surgeGold }));
-    crystalMesh.position.y = 6.2;
+    const parts: THREE.BufferGeometry[] = [];
+    const step1 = new THREE.CylinderGeometry(3.2, 3.6, 0.7, 8); step1.translate(0, 0.35, 0);
+    const step2 = new THREE.CylinderGeometry(2.2, 2.6, 0.7, 8); step2.translate(0, 1.0, 0);
+    const obelisk = new THREE.CylinderGeometry(0.85, 1.35, 3.8, 6); obelisk.translate(0, 3.0, 0);
+    parts.push(
+      colorizeGeometry(step1, PALETTE.ruinStone),
+      colorizeGeometry(step2, PALETTE.ruinStone),
+      colorizeGeometry(obelisk, PALETTE.ruinStone),
+    );
+    shrineGroup.add(new THREE.Mesh(mergeColoredGeometries(parts), this.toonMaterial));
+
+    const crystalMesh = new THREE.Mesh(new THREE.OctahedronGeometry(1.1, 0), new THREE.MeshBasicMaterial({ color: PALETTE.surgeGold }));
+    crystalMesh.position.y = 6.3;
     this.beaconCrystals.push(crystalMesh);
 
     const beamMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.55, 1.25, 220, 10, 1, true),
+      new THREE.CylinderGeometry(0.45, 1.15, 200, 10, 1, true),
       new THREE.MeshBasicMaterial({ color: PALETTE.surgeGold, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false }),
     );
-    beamMesh.position.y = 110;
-    shrineGroup.add(base, pillar, crystalMesh, beamMesh);
+    beamMesh.position.y = 102;
+    shrineGroup.add(crystalMesh, beamMesh);
     this.group.add(shrineGroup);
 
     return { islandId, islandName, position: pos.clone(), ignited: false, beamMesh, crystalMesh };
@@ -616,7 +561,7 @@ export class IslandWorld {
   private addGrappleAnchor(id: string, pos: THREE.Vector3): void {
     const g = new THREE.Group();
     g.position.copy(pos);
-    const post = new THREE.Mesh(makeColoredBox(0.55, 3.2, 0.55, PALETTE.ruinStone), this.toonMaterial);
+    const post = new THREE.Mesh(colorizeGeometry(new THREE.CylinderGeometry(0.24, 0.32, 3.2, 7), PALETTE.ruinStone), this.toonMaterial);
     post.position.y = -1.4;
     const ringMesh = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.22, 8, 16), new THREE.MeshBasicMaterial({ color: PALETTE.surgeGold }));
     g.add(post, ringMesh);
@@ -630,10 +575,7 @@ export class IslandWorld {
     for (let i = 0; i < 4; i++) {
       const ringGeom = new THREE.TorusGeometry(radius * 0.72, 0.14, 6, 20);
       ringGeom.rotateX(Math.PI / 2);
-      const ring = new THREE.Mesh(
-        ringGeom,
-        new THREE.MeshBasicMaterial({ color: PALETTE.runeCyan, transparent: true, opacity: 0.35, depthWrite: false }),
-      );
+      const ring = new THREE.Mesh(ringGeom, new THREE.MeshBasicMaterial({ color: PALETTE.runeCyan, transparent: true, opacity: 0.35, depthWrite: false }));
       group.add(ring);
       this.updraftRings.push({ ring, baseY: 0.6, height, phase: i * 0.25 });
     }
@@ -644,62 +586,79 @@ export class IslandWorld {
   private addTreasureChest(id: string, pos: THREE.Vector3, rewardGold: number, rewardLabel: string): void {
     const root = new THREE.Group();
     root.position.copy(pos);
-    const body = new THREE.Mesh(makeColoredBox(1.8, 1.0, 1.2, PALETTE.hullCedar), this.toonMaterial);
-    body.position.y = 0.5;
-    const trim = new THREE.Mesh(makeColoredBox(1.88, 0.22, 1.28, PALETTE.surgeGold), this.toonMaterial);
-    trim.position.y = 0.92;
+
     const lidPivot = new THREE.Group();
-    lidPivot.position.set(0, 1.0, -0.6);
-    const lid = new THREE.Mesh(makeColoredBox(1.84, 0.45, 1.24, PALETTE.sailCrimson), this.toonMaterial);
-    lid.position.set(0, 0.22, 0.6);
-    lidPivot.add(lid);
-    const glowMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.45, 0),
-      new THREE.MeshBasicMaterial({ color: PALETTE.surgeGold, transparent: true, opacity: 0.75 }),
-    );
-    glowMesh.position.y = 2.1;
-    root.add(body, trim, lidPivot, glowMesh);
+    const glbChest = this.assets.createStaticProp('chest_gold', 1.45, true);
+    if (glbChest) {
+      root.add(glbChest);
+      root.add(lidPivot);
+    } else {
+      const body = new THREE.Mesh(colorizeGeometry(new THREE.BoxGeometry(1.75, 0.95, 1.15), PALETTE.hullCedar), this.toonMaterial);
+      body.position.y = 0.48;
+      lidPivot.position.set(0, 0.96, -0.58);
+      const lidGeom = new THREE.CylinderGeometry(0.58, 0.58, 1.78, 8, 1, false, 0, Math.PI);
+      lidGeom.rotateZ(Math.PI * 0.5);
+      const lid = new THREE.Mesh(colorizeGeometry(lidGeom, PALETTE.sailCrimson), this.toonMaterial);
+      lid.position.set(0, 0, 0.58);
+      lidPivot.add(lid);
+      root.add(body, lidPivot);
+    }
+
+    const glowMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), new THREE.MeshBasicMaterial({ color: PALETTE.surgeGold, transparent: true, opacity: 0.78 }));
+    glowMesh.position.y = 2.05;
+    root.add(glowMesh);
     this.group.add(root);
     this.chests.push({ id, position: pos.clone(), rewardGold, rewardLabel, opened: false, lidPivot, glowMesh });
   }
 
-  private addRuinArch(pos: THREE.Vector3, yaw: number, scale = 1): void {
-    const g = new THREE.Group();
-    g.position.copy(pos);
-    g.rotation.y = yaw;
-    g.scale.setScalar(scale);
-    const left = new THREE.Mesh(makeColoredBox(1.4, 7.5, 1.4, PALETTE.ruinStone), this.toonMaterial); left.position.set(-3.2, 3.6, 0);
-    const right = new THREE.Mesh(makeColoredBox(1.4, 7.5, 1.4, PALETTE.ruinStone), this.toonMaterial); right.position.set(3.2, 3.6, 0);
-    const lintel = new THREE.Mesh(makeColoredBox(8.6, 1.5, 1.8, PALETTE.ruinStone), this.toonMaterial); lintel.position.set(0, 7.5, 0);
-    g.add(left, right, lintel);
-    this.group.add(g);
+  private addSculptedRuinArch(pos: THREE.Vector3, yaw: number, scale = 1): void {
+    const glbArch = this.assets.createStaticProp('arch', 7.8 * scale, true);
+    if (glbArch) {
+      glbArch.position.copy(pos);
+      glbArch.rotation.y = yaw;
+      this.group.add(glbArch);
+
+      const torchL = this.assets.createStaticProp('torch', 2.4 * scale, false);
+      if (torchL) {
+        torchL.position.copy(pos).add(new THREE.Vector3(Math.cos(yaw) * 3.8 * scale, 0, -Math.sin(yaw) * 3.8 * scale));
+        this.group.add(torchL);
+      }
+      return;
+    }
+
+    const parts: THREE.BufferGeometry[] = [];
+    const colL = new THREE.CylinderGeometry(0.62, 0.76, 7.6, 8); colL.translate(-3.2, 3.6, 0);
+    const colR = new THREE.CylinderGeometry(0.62, 0.76, 7.6, 8); colR.translate(3.2, 3.6, 0);
+    const lintel = new THREE.BoxGeometry(8.6, 1.3, 1.7); lintel.translate(0, 7.4, 0);
+    const cap = new THREE.BoxGeometry(9.2, 0.45, 2.0); cap.translate(0, 8.2, 0);
+    parts.push(
+      colorizeGeometry(colL, PALETTE.ruinStone),
+      colorizeGeometry(colR, PALETTE.ruinStone),
+      colorizeGeometry(lintel, PALETTE.ruinStone),
+      colorizeGeometry(cap, PALETTE.sailCream),
+    );
+    const arch = new THREE.Mesh(mergeColoredGeometries(parts), this.toonMaterial);
+    arch.position.copy(pos);
+    arch.rotation.y = yaw;
+    arch.scale.setScalar(scale);
+    this.group.add(arch);
   }
 
-  private addPalmTrees(isl: IslandDef, count: number): void {
+  private addSculptedPalms(isl: IslandDef, count: number): void {
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2 + isl.seed;
-      const r = isl.radius * (0.48 + (i % 3) * 0.08);
+      const r = isl.radius * (0.56 + (i % 3) * 0.08);
       const px = isl.center.x + Math.cos(ang) * r;
       const pz = isl.center.z + Math.sin(ang) * r;
+      // Keep southern village pier corridor clear on Outset Cove
+      if (isl.id === 'outset-cove' && Math.abs(px) < 9 && pz < 62) continue;
       const py = evalIslandHeight(isl, px, pz);
-      if (py < 1.2) continue;
+      if (py < 1.1) continue;
 
-      const tree = new THREE.Group();
-      tree.position.set(px, py - 0.2, pz);
-      tree.rotation.y = ang;
-      const trunk = new THREE.Mesh(makeColoredBox(0.55, 6.2, 0.55, PALETTE.hullCedar), this.toonMaterial);
-      trunk.position.set(0.4, 3.0, 0);
-      trunk.rotation.z = -0.14;
-      tree.add(trunk);
-      for (let f = 0; f < 5; f++) {
-        const frond = new THREE.Mesh(makeColoredBox(2.8, 0.22, 0.85, PALETTE.grassLush), this.toonMaterial);
-        const fa = (f / 5) * Math.PI * 2;
-        frond.position.set(0.85 + Math.cos(fa) * 1.35, 5.9, Math.sin(fa) * 1.35);
-        frond.rotation.y = -fa;
-        frond.rotation.z = -0.28;
-        tree.add(frond);
-      }
-      this.group.add(tree);
+      const palm = createSculptedPalmTree(this.toonMaterial, 0.92 + (i % 3) * 0.16);
+      palm.position.set(px, py - 0.25, pz);
+      palm.rotation.y = ang;
+      this.group.add(palm);
     }
   }
 }
@@ -710,39 +669,37 @@ export function evalIslandHeight(isl: IslandDef, x: number, z: number): number {
   const dist = Math.hypot(dx, dz);
   const angle = Math.atan2(dz, dx);
 
-  const organicRad = isl.radius * (1 + 0.10 * Math.sin(angle * 3 + isl.seed) + 0.05 * Math.cos(angle * 5 - isl.seed * 1.7));
+  const organicRad = isl.radius * (1 + 0.09 * Math.sin(angle * 3 + isl.seed) + 0.04 * Math.cos(angle * 5 - isl.seed * 1.7));
   const norm = dist / organicRad;
   if (norm >= 1.18) return -5;
   if (norm >= 1.0) return -5 * ((norm - 1.0) / 0.18);
 
   const baseProfile = Math.max(0, 1 - norm * norm);
-  let raw = Math.pow(baseProfile, isl.style === 'basalt' || isl.style === 'citadel' ? 0.68 : 0.92) * isl.peakHeight;
+  let raw = Math.pow(baseProfile, isl.style === 'basalt' ? 0.70 : 0.95) * isl.peakHeight;
 
-  if (isl.style === 'citadel') {
-    // Wide flat elevated volcanic Boss Arena plateau at the top of Tempest Citadel
-    if (norm < 0.56) {
-      raw = isl.peakHeight * 0.84;
+  if (isl.style === 'basalt') {
+    if (norm < 0.50) {
+      raw = isl.peakHeight * 0.84; // Flat volcanic summit arena for Tempest Construct!
     } else {
-      const step = 4.5;
+      const step = 4.2;
       const band = Math.floor(raw / step);
       const frac = (raw % step) / step;
-      raw = (band + smoothstep(0.65, 0.95, frac)) * step;
+      raw = (band + smoothstep(0.66, 0.95, frac)) * step;
     }
-  } else if (isl.style === 'basalt') {
-    const step = 4.2;
+  } else if (isl.style === 'arch') {
+    const step = 3.5;
     const band = Math.floor(raw / step);
     const frac = (raw % step) / step;
-    raw = (band + smoothstep(0.68, 0.96, frac)) * step;
-  } else if (isl.style === 'arch' || isl.style === 'windmill') {
-    const step = 3.6;
-    const band = Math.floor(raw / step);
-    const frac = (raw % step) / step;
-    raw = (band + smoothstep(0.55, 0.92, frac)) * step;
-  } else if (norm < 0.24) {
-    raw = Math.max(raw, isl.peakHeight * 0.92);
+    raw = (band + smoothstep(0.56, 0.92, frac)) * step;
+  } else {
+    // Outset Cove: wide flat sunlit village beach on south side + gentle hilltop
+    if (z < isl.center.z - 22 && norm > 0.52) {
+      raw = Math.min(raw, 1.85);
+    }
+    if (norm < 0.24) raw = Math.max(raw, isl.peakHeight * 0.92);
   }
 
-  return raw + 0.5;
+  return raw + 0.45;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -751,7 +708,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 function buildIslandTerrainGeometry(isl: IslandDef): THREE.BufferGeometry {
-  const segs = 40;
+  const segs = 46;
   const extent = (isl.radius + 10) * 2;
   const plane = new THREE.PlaneGeometry(extent, extent, segs, segs);
   plane.rotateX(-Math.PI / 2);
@@ -773,12 +730,10 @@ function buildIslandTerrainGeometry(isl: IslandDef): THREE.BufferGeometry {
     const y = pAttr.getY(i);
     const ny = nAttr.getY(i);
     let col: THREE.Color;
-    if (y < 2.5) col = PALETTE.sandWarm;
-    else if (isl.style === 'citadel') col = ny < 0.78 ? PALETTE.basaltDark : PALETTE.rockSlate;
+    if (y < 2.4) col = PALETTE.sandWarm;
     else if (ny < 0.72) col = isl.style === 'basalt' ? PALETTE.basaltDark : PALETTE.rockSlate;
     else if (isl.style === 'arch' && y > 13.5) col = PALETTE.ruinStone;
-    else if (isl.style === 'starlight' && y > 10) col = PALETTE.ruinStone;
-    else col = y > 12 ? PALETTE.grassBright : PALETTE.grassLush;
+    else col = y > 11.5 ? PALETTE.grassBright : PALETTE.grassLush;
 
     colors[i * 3] = col.r;
     colors[i * 3 + 1] = col.g;
@@ -790,15 +745,5 @@ function buildIslandTerrainGeometry(isl: IslandDef): THREE.BufferGeometry {
 }
 
 export function makeColoredBox(w: number, h: number, d: number, col: THREE.Color): THREE.BufferGeometry {
-  const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
-  const count = g.getAttribute('position').count;
-  const colors = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    colors[i * 3] = col.r;
-    colors[i * 3 + 1] = col.g;
-    colors[i * 3 + 2] = col.b;
-  }
-  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  g.computeVertexNormals();
-  return g;
+  return colorizeGeometry(new THREE.BoxGeometry(w, h, d), col);
 }
