@@ -81,6 +81,8 @@ namespace WindWake.Editor
             const string m = "Assets/_Project/Models";
             lib.SailCrestTexture = AssetDatabase.LoadAssetAtPath<Texture2D>($"{m}/sail-crest.jpg");
             lib.HeroPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/hero.glb");
+            lib.HeroSwordPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/weapons/sword_1handed.gltf");
+            lib.HeroShieldPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/weapons/shield_badge_color.gltf");
             lib.ElderPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/elder.glb");
             lib.EnemyChargerPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/enemy_charger.glb");
             lib.EnemyMagePrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/enemy_mage.glb");

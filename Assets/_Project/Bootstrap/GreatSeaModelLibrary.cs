@@ -13,6 +13,8 @@ namespace WindWake.Bootstrap
 
         [Header("Rigged & Animated Character Prefabs (.glb)")]
         public GameObject HeroPrefab;
+        public GameObject HeroSwordPrefab;
+        public GameObject HeroShieldPrefab;
         public GameObject ElderPrefab;
         public GameObject EnemyChargerPrefab;
         public GameObject EnemyMagePrefab;
@@ -39,6 +41,53 @@ namespace WindWake.Bootstrap
                 ApplyToonTintPreservingTextures(instance, toonMat);
             }
             return instance;
+        }
+
+        /// <summary>
+        /// Strips default Rogue weapons (crossbow/knives) and mounts the CC0 1-Handed Sword
+        /// and Crest Shield directly onto the rigged Hero's handslot.r and handslot.l bones.
+        /// </summary>
+        public void EquipHeroSwordAndShield(GameObject heroInstance, Material toonMat)
+        {
+            if (heroInstance == null) return;
+
+            Transform rightSlot = null;
+            Transform leftSlot = null;
+            Transform[] all = heroInstance.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < all.Length; i++)
+            {
+                string n = all[i].name.ToLowerInvariant().Replace(".", "").Replace("_", "");
+                if (n.Contains("crossbow") || n.Contains("knife") || n.Contains("throwable") || n.Contains("quiver"))
+                {
+                    all[i].gameObject.SetActive(false);
+                }
+                else if (rightSlot == null && (n == "handslotr" || n == "handr"))
+                {
+                    rightSlot = all[i];
+                }
+                else if (leftSlot == null && (n == "handslotl" || n == "handl"))
+                {
+                    leftSlot = all[i];
+                }
+            }
+
+            if (rightSlot != null && HeroSwordPrefab != null)
+            {
+                GameObject sword = Instantiate(HeroSwordPrefab, rightSlot);
+                sword.transform.localPosition = new Vector3(0f, 0.033f, 0f);
+                sword.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+                sword.transform.localScale = Vector3.one * 1.15f;
+                if (toonMat != null) ApplyToonTintPreservingTextures(sword, toonMat);
+            }
+
+            if (leftSlot != null && HeroShieldPrefab != null)
+            {
+                GameObject shield = Instantiate(HeroShieldPrefab, leftSlot);
+                shield.transform.localPosition = new Vector3(0f, 0.017f, 0.156f);
+                shield.transform.localRotation = Quaternion.identity;
+                shield.transform.localScale = Vector3.one * 1.05f;
+                if (toonMat != null) ApplyToonTintPreservingTextures(shield, toonMat);
+            }
         }
 
         private static void NormalizeHeight(GameObject go, float targetHeight)
