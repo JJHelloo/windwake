@@ -75,10 +75,7 @@ export class PlayerController {
   private comboResetTimer = 0;
   private slashVisTimer = 0;
   private coyoteTimer = 0;
-  private activeAttackAnim: ActorAnimName = 'attack';
   private activeDodgeAnim: ActorAnimName = 'dodge';
-  private lastInputMoveX = 0;
-  private lastInputMoveY = 0;
 
   private grappleTarget: THREE.Vector3 | null = null;
   public highlightedGrapple: GrappleAnchor | null = null;
@@ -312,8 +309,6 @@ export class PlayerController {
     this.rig.grappleLine.visible = false;
 
     // Camera-relative movement direction
-    this.lastInputMoveX = input.moveX;
-    this.lastInputMoveY = input.moveY;
     const camFwdX = Math.sin(this.camYawRad);
     const camFwdZ = Math.cos(this.camYawRad);
     this.tmpRight.set(-camFwdZ, 0, camFwdX);
@@ -534,13 +529,15 @@ export class PlayerController {
     const desiredZ = this.position.z - Math.cos(this.camYawRad) * hDist;
     let desiredY = this.position.y + 1.9 + vDist;
 
-    // Terrain & wave clearance so the on-foot camera NEVER clips into hills or ocean!
-    const gSample = islands.sampleGround(desiredX, desiredZ);
-    const waveY = ocean.sample(desiredX, desiredZ).height;
+    // Terrain, wave & building clearance so the on-foot camera NEVER clips hills, ocean, or roofs!
+    let camPos = new THREE.Vector3(desiredX, desiredY, desiredZ);
+    islands.resolveActorCollision(camPos, null, 0.85, 1.0);
+    const gSample = islands.sampleGround(camPos.x, camPos.z);
+    const waveY = ocean.sample(camPos.x, camPos.z).height;
     const minCamY = gSample.onLand ? Math.max(gSample.height + 2.2, waveY + 1.8) : waveY + 1.8;
-    desiredY = Math.max(desiredY, minCamY);
+    camPos.y = Math.max(camPos.y, minCamY);
 
-    this.camSmoothedPos.lerp(new THREE.Vector3(desiredX, desiredY, desiredZ), Math.min(1, dt * 11));
+    this.camSmoothedPos.lerp(camPos, Math.min(1, dt * 11));
 
     let shakeX = 0;
     let shakeY = 0;
@@ -580,7 +577,7 @@ export class PlayerController {
     const isFinisher = this.comboStep === 3;
     this.attackTimer = isFinisher ? 0.34 : 0.23;
     this.comboResetTimer = 0.72;
-    this.slashVisTimer = 0.18;
+    this.slashVisTimer = 0.28;
 
     if (this.lockedTarget && this.lockedTarget.alive) {
       this.yawRad = Math.atan2(this.lockedTarget.position.x - this.position.x, this.lockedTarget.position.z - this.position.z);
@@ -595,8 +592,6 @@ export class PlayerController {
     this.rig.slashArcMesh.rotation.z = this.comboStep === 2 ? Math.PI : 0;
     this.rig.slashArcMesh.scale.setScalar(isCounter ? 1.35 : isFinisher ? 1.15 : 0.95);
 
-    this.activeAttackAnim = this.comboStep === 1 ? 'attack' : this.comboStep === 2 ? 'attack2' : 'attack3';
-    this.rig.actor?.play(this.activeAttackAnim, false, true);
     this.audio.playSwordSwing(this.comboStep);
     this.callbacks.onSwordStrike({
       origin: this.position.clone(),
@@ -614,34 +609,108 @@ export class PlayerController {
     this.rig.root.rotation.set(0, this.yawRad, 0);
 
     const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    const speedNorm = Math.min(1, hSpeed / 9.8);
+    const blend = Math.min(1, dt * 16);
 
-    // Drive real skeletal AnimationMixer on our CC0 KayKit Adventurer!
-    if (this.rig.actor) {
-      if (this.dodgeTimer > 0) this.rig.actor.play(this.activeDodgeAnim);
-      else if (this.attackTimer > 0) this.rig.actor.play(this.activeAttackAnim);
-      else if (this.parryTimer > 0) this.rig.actor.play('block');
-      else if (!this.isGrounded && !this.isSwimming) this.rig.actor.play('jump');
-      else if (hSpeed > 0.75) {
-        if (this.lockedTarget && this.lockedTarget.alive) {
-          if (Math.abs(this.lastInputMoveX) > Math.abs(this.lastInputMoveY) * 0.85) {
-            this.rig.actor.play(this.lastInputMoveX > 0 ? 'strafe_right' : 'strafe_left');
-          } else if (this.lastInputMoveY < -0.1) {
-            this.rig.actor.play('walk_back');
-          } else {
-            this.rig.actor.play('run');
-          }
-        } else {
-          this.rig.actor.play('run');
-        }
+    // Expressive procedural athletic animation on our sleek stylized Hero rig!
+    let targetBodyPitch = 0;
+    let targetBodyY = 0;
+    let targetTorsoYaw = 0;
+    let targetLegL = 0;
+    let targetLegR = 0;
+    let targetArmRX = -0.18;
+    let targetArmRY = 0;
+    let targetArmRZ = -0.12;
+    let targetArmLX = -0.35;
+    let targetArmLY = 0.25;
+    let targetArmLZ = 0.14;
+
+    if (this.dodgeTimer > 0) {
+      const t = 1 - this.dodgeTimer / 0.34;
+      targetBodyPitch = this.activeDodgeAnim === 'dodge_back' ? -t * Math.PI * 2 : t * Math.PI * 2;
+      targetBodyY = Math.sin(t * Math.PI) * 0.42;
+      targetLegL = 0.65;
+      targetLegR = 0.65;
+    } else if (this.attackTimer > 0) {
+      const maxDur = this.comboStep === 3 ? 0.34 : 0.23;
+      const swingT = 1 - this.attackTimer / maxDur;
+      if (this.comboStep === 1) {
+        targetTorsoYaw = THREE.MathUtils.lerp(0.65, -0.75, swingT);
+        targetArmRX = -1.35;
+        targetArmRY = THREE.MathUtils.lerp(1.1, -1.35, swingT);
+        targetArmRZ = -0.65;
+      } else if (this.comboStep === 2) {
+        targetTorsoYaw = THREE.MathUtils.lerp(-0.75, 0.72, swingT);
+        targetArmRX = -1.25;
+        targetArmRY = THREE.MathUtils.lerp(-1.3, 1.25, swingT);
+        targetArmRZ = -0.35;
       } else {
-        this.rig.actor.play('idle');
+        targetTorsoYaw = THREE.MathUtils.lerp(0.35, -0.35, swingT);
+        targetArmRX = THREE.MathUtils.lerp(-2.65, 0.25, swingT);
+        targetArmRZ = -0.18;
+        targetBodyPitch = THREE.MathUtils.lerp(-0.18, 0.24, swingT);
       }
-      this.rig.actor.update(dt);
+      targetLegL = -0.32;
+      targetLegR = 0.36;
+    } else if (this.parryTimer > 0) {
+      targetTorsoYaw = 0.32;
+      targetArmLX = -1.25;
+      targetArmLY = 0.95;
+      targetArmLZ = 0.1;
+      targetArmRX = -0.45;
+      targetArmRZ = -0.35;
+    } else if (this.isGliding) {
+      targetBodyPitch = 0.28;
+      targetArmLX = -2.85;
+      targetArmRX = -2.85;
+      targetArmLZ = 0.25;
+      targetArmRZ = -0.25;
+      targetLegL = 0.28 + Math.sin(time * 4.5) * 0.12;
+      targetLegR = -0.18 - Math.sin(time * 4.5) * 0.12;
+    } else if (!this.isGrounded && !this.isSwimming) {
+      targetBodyPitch = 0.1;
+      targetLegL = 0.45;
+      targetLegR = -0.35;
+      targetArmLX = -0.8;
+      targetArmRX = -0.7;
+    } else if (hSpeed > 0.6) {
+      const cycle = time * (8.5 + speedNorm * 4.5);
+      const stride = Math.sin(cycle) * (0.45 + speedNorm * 0.48);
+      targetLegL = stride;
+      targetLegR = -stride;
+      targetArmLX = -0.35 - stride * 0.48;
+      targetArmRX = -0.25 + stride * 0.42;
+      targetTorsoYaw = -stride * 0.18;
+      targetBodyPitch = 0.08 + speedNorm * 0.12;
+      targetBodyY = Math.abs(Math.cos(cycle)) * 0.09 * speedNorm;
+    } else {
+      // Subtle heroic breathing idle
+      const breath = Math.sin(time * 2.4);
+      targetBodyY = breath * 0.025;
+      targetArmRX = -0.22 + breath * 0.04;
+      targetArmLX = -0.38 - breath * 0.03;
     }
 
-    // Subtle glide pitch lean
-    this.rig.bodyPivot.rotation.x = this.isGliding ? 0.24 : 0;
-    this.rig.bodyPivot.position.y = 0;
+    this.rig.bodyPivot.rotation.x = this.dodgeTimer > 0 ? targetBodyPitch : THREE.MathUtils.lerp(this.rig.bodyPivot.rotation.x, targetBodyPitch, blend);
+    this.rig.bodyPivot.position.y = THREE.MathUtils.lerp(this.rig.bodyPivot.position.y, targetBodyY, blend);
+    this.rig.torsoPivot.rotation.y = THREE.MathUtils.lerp(this.rig.torsoPivot.rotation.y, targetTorsoYaw, blend);
+    this.rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(this.rig.leftLegPivot.rotation.x, targetLegL, blend);
+    this.rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(this.rig.rightLegPivot.rotation.x, targetLegR, blend);
+    this.rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(this.rig.rightArmPivot.rotation.x, targetArmRX, blend);
+    this.rig.rightArmPivot.rotation.y = THREE.MathUtils.lerp(this.rig.rightArmPivot.rotation.y, targetArmRY, blend);
+    this.rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(this.rig.rightArmPivot.rotation.z, targetArmRZ, blend);
+    this.rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(this.rig.leftArmPivot.rotation.x, targetArmLX, blend);
+    this.rig.leftArmPivot.rotation.y = THREE.MathUtils.lerp(this.rig.leftArmPivot.rotation.y, targetArmLY, blend);
+    this.rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(this.rig.leftArmPivot.rotation.z, targetArmLZ, blend);
+
+    // Dynamic windswept cape & cap-tail flutter!
+    const capeLift = 0.14 + speedNorm * 0.55 + (this.isGliding ? 0.65 : 0) + Math.sin(time * (5.5 + speedNorm * 6)) * (0.06 + speedNorm * 0.11);
+    this.rig.capePivot.rotation.x = THREE.MathUtils.lerp(this.rig.capePivot.rotation.x, capeLift, Math.min(1, dt * 10));
+    this.rig.capTailPivot.rotation.x = THREE.MathUtils.lerp(this.rig.capTailPivot.rotation.x, capeLift * 0.55, Math.min(1, dt * 10));
+
+    // Emissive blade rune blooms brightly during combos & parry-counters!
+    this.rig.swordGlowMat.emissiveIntensity =
+      this.counterWindowTimer > 0 ? 3.2 : this.attackTimer > 0 ? 2.2 : 0.65;
 
     // Glowing parry ring
     this.rig.shieldGlow.visible = this.parryTimer > 0;
@@ -654,7 +723,8 @@ export class PlayerController {
 
     // Sword slash arc VFX fade
     if (this.slashVisTimer > 0) {
-      this.rig.slashArcMat.opacity = (this.slashVisTimer / 0.18) * 0.85;
+      this.rig.slashArcMat.opacity = Math.min(0.95, (this.slashVisTimer / 0.28) * 1.15);
+      this.rig.slashArcMesh.rotation.y = (0.28 - this.slashVisTimer) * (this.comboStep === 2 ? -5.5 : 5.5);
     } else {
       this.rig.slashArcMat.opacity = 0;
     }

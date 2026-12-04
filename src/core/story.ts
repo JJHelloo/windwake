@@ -35,7 +35,75 @@ export const STORY_SCRIPTS = {
     {
       speaker: 'ELDER MAREN',
       role: 'Outset Village Elder',
-      text: 'Remember: press [G] near golden rings to Grapple up steep cliffs, hold [Space] mid-air to Paraglide on turquoise updrafts, and Parry [Right-Click / K] enemy strikes to trigger slow-mo Counter-Slashes!',
+      text: 'Sail northwest to conquer the 3-chamber Sunken Sanctum Dungeon, or talk to Pip near the Lighthouse and Captain Brine by the market for village quests!',
+    },
+  ] as DialogueLine[],
+
+  pipQuestStart: [
+    {
+      speaker: 'PIP THE LOOKOUT',
+      role: 'Outset Village Kid',
+      text: "Hey! A skeleton mage chased me off the north ridge behind the Lighthouse, and I dropped Grandpa's Spyglass chest up there!",
+    },
+    {
+      speaker: 'PIP THE LOOKOUT',
+      role: 'Outset Village Kid',
+      text: 'If you climb behind the Lighthouse and open that golden chest, bring me word — I saved 150 Rupees from smashing clay pots just for you!',
+    },
+  ] as DialogueLine[],
+
+  pipQuestDone: [
+    {
+      speaker: 'PIP THE LOOKOUT',
+      role: 'Outset Village Kid',
+      text: "WHOA, you actually got Grandpa's Spyglass back! Here's my 150 Rupee stash — you're a real Wind Waker hero!",
+    },
+  ] as DialogueLine[],
+
+  brineQuestStart: [
+    {
+      speaker: 'CAPTAIN BRINE',
+      role: 'Harbor Veteran',
+      text: 'See that Pirate Watchtower sitting out in the northern sea channel? Their sentry turret has been shelling fishing skiffs all week!',
+    },
+    {
+      speaker: 'CAPTAIN BRINE',
+      role: 'Harbor Veteran',
+      text: 'Sail out there, board the Watchtower [F], and raid their Pirate Hoard chest. Come back to me and I will pay a 200 Rupee harbor bounty!',
+    },
+  ] as DialogueLine[],
+
+  brineQuestDone: [
+    {
+      speaker: 'CAPTAIN BRINE',
+      role: 'Harbor Veteran',
+      text: 'Ha! You cleaned out the Pirate Watchtower single-handed! Take this 200 Rupee bounty — spend it wisely at Mina’s Pavilion right beside me!',
+    },
+  ] as DialogueLine[],
+
+  tessaLore: [
+    {
+      speaker: 'SCHOLAR TESSA',
+      role: 'Windfall Archaeologist',
+      text: 'I have been translating the carvings on our fountain! They speak of the Sunken Sanctum on the northwest island.',
+    },
+    {
+      speaker: 'SCHOLAR TESSA',
+      role: 'Windfall Archaeologist',
+      text: 'To lower the Gate of Tides inside Chamber 1, push the heavy Rune Block onto the Floor Pressure Plate AND strike the Wind-Vane Crystal with your sword!',
+    },
+  ] as DialogueLine[],
+
+  ottoTip: [
+    {
+      speaker: 'FISHERMAN OTTO',
+      role: 'Harbor Angler',
+      text: 'Quiet tip, kid — follow the western hillside past the town arch and you will find the old Smuggler’s Grotto! Watch for skeletons, though.',
+    },
+    {
+      speaker: 'FISHERMAN OTTO',
+      role: 'Harbor Angler',
+      text: 'And when you are out sailing Boreas, hit [R] to send a Sonar Ping — sunken treasure chests glow golden right through the waves!',
     },
   ] as DialogueLine[],
 

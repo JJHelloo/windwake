@@ -82,6 +82,12 @@ export class AnimatedGltfActor {
 
     const scaledBox = new THREE.Box3().setFromObject(clonedScene);
     clonedScene.position.y -= scaledBox.min.y;
+    clonedScene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
     this.root.add(clonedScene);
 
     this.mixer = new THREE.AnimationMixer(clonedScene);
@@ -140,6 +146,8 @@ export class AnimatedGltfActor {
     });
 
     this.play('idle', true);
+    // Advance mixer 1 tick immediately so rigged actors NEVER spawn in a T-pose!
+    this.mixer.update(0.016);
   }
 
   play(name: ActorAnimName, immediate = false, forceRestart = false): void {
@@ -166,15 +174,18 @@ export class AnimatedGltfActor {
   }
 
   /**
-   * Finds a named bone/node inside the rigged skeleton (case-insensitive exact match first, then substring).
+   * Finds a named bone/node inside the rigged skeleton.
+   * Normalizes away dots/underscores/hyphens because Three.js GLTFLoader sanitizes
+   * Blender bone names like "handslot.r" into "handslotr".
    */
   findBone(name: string): THREE.Object3D | null {
-    const target = name.toLowerCase();
+    const normalize = (s: string) => s.toLowerCase().replace(/[._\s-]/g, '');
+    const target = normalize(name);
     let partial: THREE.Object3D | null = null;
     let exact: THREE.Object3D | null = null;
     this.root.traverse((obj) => {
       if (exact) return;
-      const n = obj.name.toLowerCase();
+      const n = normalize(obj.name);
       if (n === target) exact = obj;
       else if (!partial && n.includes(target)) partial = obj;
     });
@@ -255,6 +266,13 @@ export class AssetLibrary {
     const scaledBox = new THREE.Box3().setFromObject(clone);
     clone.position.y -= scaledBox.min.y;
 
+    clone.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
+
     if (addOutline) {
       const outlineMeshes: { parent: THREE.Object3D; mesh: THREE.Mesh }[] = [];
       clone.traverse((obj) => {
@@ -285,6 +303,13 @@ export class AssetLibrary {
 
     const clone = gltf.scene.clone(true);
     clone.scale.setScalar(scale);
+
+    clone.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
 
     if (addOutline) {
       const outlineMeshes: { parent: THREE.Object3D; mesh: THREE.Mesh }[] = [];

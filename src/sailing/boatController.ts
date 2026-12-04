@@ -285,8 +285,9 @@ export class BoatController {
     const localPennantYaw = windWorldYaw - this.yawRad + Math.sin(time * 12) * 0.14;
     this.rig.pennantPivot.rotation.y = localPennantYaw;
 
-    // Helmsman subtly leans into turns
+    // Helmsman subtly leans into turns & breathes smoothly
     this.rig.heroPivot.rotation.z = THREE.MathUtils.degToRad(-steer * 10);
+    this.rig.helmActor?.update(dt);
 
     // Drive SailCloth shader uniforms
     const inIrons = this.lastWindEval.pointOfSail === 'InIrons' || this.isAnchored;

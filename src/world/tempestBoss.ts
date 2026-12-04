@@ -58,6 +58,8 @@ export class TempestConstructBoss implements CombatTarget {
     // Towering rigged KayKit Armored Titan Knight + orbiting rune shield plates!
     this.bossActor = assets.createAnimatedActor('boss_knight', 5.8);
     if (this.bossActor) {
+      // Keep only the 2H Greatsword & Spike Shield visible on the Boss Knight!
+      this.bossActor.hideMeshesMatching(['1h_sword', 'badge_shield', 'rectangle_shield', 'round_shield']);
       this.bossActor.root.position.y = -2.6;
       this.bodyGroup.add(this.bossActor.root);
     } else {

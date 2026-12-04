@@ -80,23 +80,49 @@ export class EnemyManager {
 
     // Spawn sculpted encounters across all 3 islands + Pirate Watchtower
     for (const isl of world.islands) {
+      if (isl.style === 'arch') {
+        // Sunken Temple Arch's courtyard guardians spawn dynamically inside Chamber 2 of the Sunken Sanctum!
+        const scoutX = isl.center.x + 18;
+        const scoutZ = isl.center.z - 34;
+        this.spawnEnemy('charger', `${isl.id}-scout`, new THREE.Vector3(scoutX, evalIslandHeight(isl, scoutX, scoutZ), scoutZ));
+        continue;
+      }
+
       const c1x = isl.center.x - 10;
-      const c1z = isl.center.z - 8;
+      const c1z = isl.center.z - 12;
       this.spawnEnemy('charger', `${isl.id}-c1`, new THREE.Vector3(c1x, evalIslandHeight(isl, c1x, c1z), c1z));
 
       if (isl.style !== 'atoll') {
-        const t1x = isl.center.x + 12;
-        const t1z = isl.center.z - 12;
+        const t1x = isl.center.x + 18;
+        const t1z = isl.center.z - 18;
         this.spawnEnemy('turret', `${isl.id}-t1`, new THREE.Vector3(t1x, evalIslandHeight(isl, t1x, t1z) + 1.5, t1z));
-        const t2x = isl.center.x - 10;
-        const t2z = isl.center.z + 12;
+        const t2x = isl.center.x - 18;
+        const t2z = isl.center.z + 18;
         this.spawnEnemy('turret', `${isl.id}-t2`, new THREE.Vector3(t2x, evalIslandHeight(isl, t2x, t2z) + 1.5, t2z));
+      } else {
+        // Windfall Harbor hillside mage + Western Smuggler's Grotto skeleton guardian!
+        const m1x = isl.center.x + 14;
+        const m1z = isl.center.z + 10;
+        this.spawnEnemy('turret', `${isl.id}-t1`, new THREE.Vector3(m1x, evalIslandHeight(isl, m1x, m1z) + 1.4, m1z));
+        const gX = -41;
+        const gZ = 117;
+        this.spawnEnemy('charger', `${isl.id}-grotto-guard`, new THREE.Vector3(gX, evalIslandHeight(isl, gX, gZ), gZ));
       }
     }
 
     world.watchtowerPositions.forEach((wt, idx) => {
       this.spawnEnemy('turret', `watchtower-t-${idx}`, new THREE.Vector3(wt.x + 1.5, 11.7, wt.z - 1.5));
     });
+  }
+
+  spawnSanctumGuardians(positions: THREE.Vector3[]): void {
+    positions.forEach((pos, idx) => {
+      this.spawnEnemy(idx === 0 ? 'charger' : 'turret', `sanctum-guardian-${idx}`, pos.clone());
+    });
+  }
+
+  getSanctumGuardiansAlive(): number {
+    return this.enemies.filter((e) => e.id.startsWith('sanctum-guardian-') && e.alive).length;
   }
 
   get targets(): CombatTarget[] {

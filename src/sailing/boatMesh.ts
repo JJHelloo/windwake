@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { PALETTE, SUN_DIRECTION } from '../core/palette';
-import type { AssetLibrary } from '../world/assetLibrary';
+import type { AnimatedGltfActor, AssetLibrary } from '../world/assetLibrary';
 import { OCEAN_CONFIG } from '../world/oceanConfig';
 import { colorizeGeometry, mergeColoredGeometries } from '../world/sculptedMeshes';
 
@@ -11,6 +11,7 @@ export interface ProceduralBoatRig {
   pennantPivot: THREE.Group;
   sailMaterial: THREE.ShaderMaterial;
   heroPivot: THREE.Group;
+  helmActor: AnimatedGltfActor | null;
 }
 
 /**
@@ -18,7 +19,7 @@ export interface ProceduralBoatRig {
  * Graceful crimson-and-cream hull, curved dragonhead prow with glowing eyes & hanging lantern,
  * rounded mast & yardarms, billowing sun-crest sail, and sculpted seated hero at the tiller.
  */
-export function buildProceduralBoatRig(toonMaterial: THREE.Material, assets?: AssetLibrary): ProceduralBoatRig {
+export function buildProceduralBoatRig(toonMaterial: THREE.Material, _assets?: AssetLibrary): ProceduralBoatRig {
   const root = new THREE.Group();
 
   // 1. Curved hull + sculpted dragonhead prow + bow lantern
@@ -52,19 +53,14 @@ export function buildProceduralBoatRig(toonMaterial: THREE.Material, assets?: As
   pennantPivot.add(new THREE.Mesh(buildPennantGeometry(), toonMaterial));
   root.add(pennantPivot);
 
-  // 5. Real KayKit Adventurer Hero at the helm (hidden when disembarked on foot!)
+  // 5. Sleek stylized Hero seated at Boreas's tiller (matching our heroic on-foot adventurer!)
   const heroPivot = new THREE.Group();
-  heroPivot.position.set(0, 0.36, -1.48);
-  const helmActor = assets?.createAnimatedActor('hero', 1.52);
-  if (helmActor) {
-    helmActor.hideMeshesMatching(['crossbow', 'knife', 'throwable', 'bow', 'quiver', 'dagger']);
-    heroPivot.add(helmActor.root);
-  } else {
-    heroPivot.add(new THREE.Mesh(buildSeatedHeroGeometry(), toonMaterial));
-  }
+  heroPivot.position.set(0, 0.56, -1.48);
+  const helmActor: AnimatedGltfActor | null = null;
+  heroPivot.add(new THREE.Mesh(buildSeatedHeroGeometry(), toonMaterial));
   root.add(heroPivot);
 
-  return { root, rudderPivot, mastPivot, pennantPivot, sailMaterial, heroPivot };
+  return { root, rudderPivot, mastPivot, pennantPivot, sailMaterial, heroPivot, helmActor };
 }
 
 function createSailClothMaterial(): THREE.ShaderMaterial {

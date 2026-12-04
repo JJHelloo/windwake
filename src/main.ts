@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ProceduralSeaAudio } from './core/audio';
 import { InputManager } from './core/input';
 import { PALETTE } from './core/palette';
@@ -17,6 +21,7 @@ import { SailingHud, type RadarBlip } from './ui/sailingHud';
 import './ui/styles.css';
 import { AssetLibrary } from './world/assetLibrary';
 import { EnemyManager, type EnemyHitInfo } from './world/enemies';
+import { WorldFoliageAndProps } from './world/foliageAndProps';
 import { IslandWorld, type IslandDef } from './world/islands';
 import { LootDropManager } from './world/lootDrops';
 import { InfiniteOceanMesh } from './world/oceanMesh';
@@ -24,6 +29,7 @@ import { OceanWaveSampler } from './world/oceanSampler';
 import { SeagullFlock } from './world/seagulls';
 import { SeaEncounters } from './world/seaEncounters';
 import { StylizedSkyDome } from './world/skyDome';
+import type { DungeonCallbacks } from './world/sunkenDungeon';
 import { TempestConstructBoss } from './world/tempestBoss';
 import { createToonMaterial } from './world/toonMaterial';
 
@@ -46,21 +52,49 @@ async function bootstrap(): Promise<void> {
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 1.08;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.domElement.className = 'webgl-canvas';
   app.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
   scene.background = PALETTE.skyHorizon;
+  // Subtle sunlit marine horizon mist so distant islands emerge cinematically across the Great Sea
+  const sceneFog = new THREE.FogExp2(PALETTE.fogTint.getHex(), 0.00115);
+  scene.fog = sceneFog;
 
-  // Warm Wind-Waker directional key sun + cobalt sky/ground hemisphere bounce for MeshToonMaterial GLBs!
-  const sunLight = new THREE.DirectionalLight('#FFF5DC', 1.75);
+  // Crisp Wind-Waker directional key sun WITH real-time ground shadows + cobalt hemisphere bounce!
+  const sunLight = new THREE.DirectionalLight('#FFF7E0', 2.05);
   sunLight.position.set(-60, 85, -60);
-  const hemiLight = new THREE.HemisphereLight('#B5EBFD', '#2B4C7E', 0.95);
-  scene.add(sunLight, hemiLight);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.camera.near = 10;
+  sunLight.shadow.camera.far = 320;
+  const sBounds = 92;
+  sunLight.shadow.camera.left = -sBounds;
+  sunLight.shadow.camera.right = sBounds;
+  sunLight.shadow.camera.top = sBounds;
+  sunLight.shadow.camera.bottom = -sBounds;
+  sunLight.shadow.bias = -0.0005;
+  sunLight.shadow.normalBias = 0.04;
+  const hemiLight = new THREE.HemisphereLight('#C6F2FF', '#2E538C', 1.02);
+  scene.add(sunLight, sunLight.target, hemiLight);
 
-  const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.2, 1300);
+  const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.2, 1600);
   const sailingCam = new SailingCameraRig(camera);
+
+  // Modern PC/Console Post-Processing Pipeline: RenderPass + Subtle Golden UnrealBloom + ACES OutputPass!
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(window.innerWidth, window.innerHeight),
+    0.26, // Gentle golden sunlit bloom (glows windows, Wind Beacons, Rupees, sword runes — never washed out!)
+    0.65,
+    0.86,
+  );
+  composer.addPass(bloomPass);
+  composer.addPass(new OutputPass());
 
   const gameState = new GameState();
   const input = new InputManager(renderer.domElement);
@@ -76,8 +110,13 @@ async function bootstrap(): Promise<void> {
   scene.add(sky.mesh);
 
   const toonMat = createToonMaterial();
-  const islandWorld = new IslandWorld(toonMat, assets);
+  const islandWorld = new IslandWorld(toonMat, assets, audio);
   scene.add(islandWorld.group);
+
+  // Lush wind-swaying grass fields, wildflowers, harbor lanterns, coastal boulders, and smashable clay pots/bushes!
+  const foliage = new WorldFoliageAndProps(audio);
+  foliage.buildForIslands(islandWorld.islands, toonMat);
+  scene.add(foliage.group);
 
   const oceanSampler = new OceanWaveSampler();
   const oceanMesh = new InfiniteOceanMesh(oceanSampler, islandWorld.getIslandCoastUniforms());
@@ -95,6 +134,7 @@ async function bootstrap(): Promise<void> {
   scene.add(wake.group);
 
   const boatRig = buildProceduralBoatRig(toonMat, assets);
+  boatRig.root.traverse((o) => { if (o instanceof THREE.Mesh) { o.castShadow = true; o.receiveShadow = true; } });
   scene.add(boatRig.root);
 
   // Encounters: Animated Skeleton Warriors, Skeleton Mages, Finned Sea-Serpent, Giant Knight Boss
@@ -110,10 +150,13 @@ async function bootstrap(): Promise<void> {
   const lootDrops = new LootDropManager(audio);
   scene.add(lootDrops.group);
 
-  // Story progression flags
+  // Story & side-quest progression flags
   let spokeToElder = false;
   let boardedBoreasOnce = false;
   let firstBeaconTalkShown = false;
+  let pipQuestRewarded = false;
+  let brineQuestRewarded = false;
+  let smallKeys = 0;
   let victoryShown = false;
   let hitStopTimer = 0;
   let slowMoTimer = 0;
@@ -265,10 +308,37 @@ async function bootstrap(): Promise<void> {
     }
   };
 
+  const dungeonCallbacks: DungeonCallbacks = {
+    onToast: (msg, dur) => hud.showToast(msg, dur),
+    onWorldPopup: (pos, text, variant) => hud.spawnWorldPopup(pos, text, variant),
+    onGrantKey: () => { smallKeys++; },
+    onConsumeKey: () => {
+      if (smallKeys <= 0) return false;
+      smallKeys--;
+      return true;
+    },
+    onVaultRelicClaimed: (worldPos) => {
+      progression.data.upgrades.extraHearts = Math.min(4, progression.data.upgrades.extraHearts + 1);
+      progression.data.gold += 250;
+      progression.save();
+      syncUpgradesToActors();
+      player.healFull();
+      lootDrops.spawnChestShower(worldPos);
+      hud.spawnWorldPopup(worldPos.clone().add(new THREE.Vector3(0, 2.2, 0)), '+1 MAX ♥', 'heart');
+      hud.showToast('★ SANCTUM HEART CONTAINER CLAIMED! (+1 MAX ♥, +250G) ★', 2.8);
+    },
+    onSpawnSanctumGuardians: (positions) => enemyManager.spawnSanctumGuardians(positions),
+    getSanctumGuardiansAlive: () => enemyManager.getSanctumGuardiansAlive(),
+  };
+
   const player = new PlayerController(heroRig, audio, {
     onSwordStrike: (strike) => {
       enemyManager.handleSwordStrike(strike, onEnemyHitFeedback);
       tempestBoss.handleSwordStrike(strike, onTempestDamaged);
+      foliage.handleSwordStrike(strike, (pos) => {
+        lootDrops.spawnPotDrop(pos, player.hearts < player.maxHearts);
+      });
+      islandWorld.sunkenDungeon.handleSwordStrike(strike, dungeonCallbacks);
     },
     onCameraShake: (amt) => player.addCameraShake(amt),
     onHitStop: (sec) => { hitStopTimer = Math.max(hitStopTimer, sec); },
@@ -308,6 +378,8 @@ async function bootstrap(): Promise<void> {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    composer.setSize(window.innerWidth, window.innerHeight);
+    bloomPass.resolution.set(window.innerWidth, window.innerHeight);
   });
 
   let elapsed = 0;
@@ -317,11 +389,12 @@ async function bootstrap(): Promise<void> {
   const camDir = new THREE.Vector3();
 
   const getActiveQuestText = (litCount: number): string => {
-    if (!spokeToElder) return 'Talk to Elder Maren on Outset Pier [F]';
+    if (!spokeToElder) return 'Talk to Elder Maren on Outset Pier';
+    if (!islandWorld.sunkenDungeon.door2Unlocked) return 'Conquer the Sunken Sanctum Dungeon (NW Island)';
     if (litCount < islandWorld.islands.length) return `Ignite the Wind Beacons (${litCount}/${islandWorld.islands.length})`;
     if (seaEncounters.serpentAlive) return 'Slay the Sea-Serpent in the North Strait';
     if (tempestBoss.alive) return 'Defeat Tempest Construct atop Dragonroost Spire';
-    return 'Hero of the Winds — Free Voyage ★';
+    return 'Hero of the Winds — Free Voyage';
   };
 
   const tick = (nowMs: number) => {
@@ -336,7 +409,9 @@ async function bootstrap(): Promise<void> {
       elapsed += rawDt;
       oceanSampler.time = elapsed;
       const day = sky.update(elapsed, rawDt, camera.position);
-      sunLight.position.copy(day.sunDir).multiplyScalar(120);
+      sceneFog.color.copy(day.fogColor);
+      sunLight.target.position.set(0, 6, 76);
+      sunLight.position.set(0, 6, 76).addScaledVector(day.sunDir, 115);
       sunLight.color.copy(day.sunColor);
       oceanMesh.update(elapsed, boat.position, day.sunDir, day.sunColor, day.fogColor);
       toonMat.uniforms.uSunDir.value.copy(day.sunDir);
@@ -344,16 +419,17 @@ async function bootstrap(): Promise<void> {
       toonMat.uniforms.uFogColor.value.copy(day.fogColor);
       wind.update(elapsed, rawDt, 0);
       islandWorld.update(elapsed, rawDt);
+      foliage.update(wind, elapsed, rawDt);
       seagulls.update(boat.position, elapsed, rawDt);
       boat.stepPhysics(inputState, rawDt);
       boat.updateVisuals(inputState, elapsed, rawDt);
-      camera.position.set(Math.sin(elapsed * 0.22) * 18, 7.2, 6 + Math.cos(elapsed * 0.22) * 5);
-      camera.lookAt(0, 3.6, 52);
-      renderer.render(scene, camera);
+      camera.position.set(Math.sin(elapsed * 0.20) * 26, 12.5, -2 + Math.cos(elapsed * 0.20) * 8);
+      camera.lookAt(4, 7.5, 76);
+      composer.render();
       return;
     }
 
-    // Advance Story Dialogue cleanly without leaking movement/attacks
+    // Advance Story Dialogue cleanly without leaking movement/attacks (keep actors breathing!)
     if (hud.isDialogueOpen) {
       if (inputState.advanceDialoguePressed) {
         audio.playCrosswindChime();
@@ -362,22 +438,26 @@ async function bootstrap(): Promise<void> {
       elapsed += rawDt * 0.5;
       oceanSampler.time = elapsed;
       const day = sky.update(elapsed, rawDt * 0.5, camera.position);
+      sceneFog.color.copy(day.fogColor);
       oceanMesh.update(elapsed, player.isActive ? player.position : boat.position, day.sunDir, day.sunColor, day.fogColor);
       islandWorld.update(elapsed, rawDt);
+      foliage.update(wind, elapsed, rawDt);
+      player.rig.actor?.update(rawDt);
+      boat.rig.helmActor?.update(rawDt);
       seagulls.update(player.isActive ? player.position : boat.position, elapsed, rawDt);
-      renderer.render(scene, camera);
+      composer.render();
       return;
     }
 
     if (inputState.mapTogglePressed) hud.toggleMap(buildSeaChartCtx());
-    if (hud.isMapOpen || hud.isShopOpen) {
-      renderer.render(scene, camera);
+    if (hud.isAnyModalOpen) {
+      composer.render();
       return;
     }
 
     if (hitStopTimer > 0) {
       hitStopTimer = Math.max(0, hitStopTimer - rawDt);
-      renderer.render(scene, camera);
+      composer.render();
       return;
     }
 
@@ -393,8 +473,11 @@ async function bootstrap(): Promise<void> {
 
     wind.update(elapsed, dt, gameState.mode === 'Sailing' ? inputState.windShift : 0);
     islandWorld.update(elapsed, dt);
+    foliage.update(wind, elapsed, dt);
 
-    let actionPrompt = '';
+    let actionKey = '';
+    let actionLabel = '';
+    let actionGold = false;
 
     if (gameState.mode === 'Sailing') {
       boat.handleDiscreteActions(inputState);
@@ -415,7 +498,9 @@ async function bootstrap(): Promise<void> {
       const nearbyTower = islandWorld.findNearbyWatchtower(boat.position);
 
       if (salvageSite) {
-        actionPrompt = `[F] SALVAGE SUNKEN TREASURE (+${salvageSite.rewardGold}G)`;
+        actionKey = 'F';
+        actionLabel = `Salvage (+${salvageSite.rewardGold}G)`;
+        actionGold = true;
         if (inputState.interactPressed) {
           seaEncounters.salvageSite(salvageSite);
           progression.data.gold += salvageSite.rewardGold;
@@ -426,7 +511,8 @@ async function bootstrap(): Promise<void> {
           hud.showToast(`SALVAGED SUNKEN CHEST! +${salvageSite.rewardGold}G`, 1.7);
         }
       } else if (disembark) {
-        actionPrompt = `[F] DISEMBARK AT ${disembark.island.name.toUpperCase()}`;
+        actionKey = 'F';
+        actionLabel = `Land · ${disembark.island.name}`;
         if (inputState.interactPressed) {
           boat.setAnchored(true);
           const faceYaw = Math.atan2(
@@ -438,7 +524,9 @@ async function bootstrap(): Promise<void> {
           hud.showToast(`LANDED ON ${disembark.island.name.toUpperCase()}`, 1.4);
         }
       } else if (nearbyTower) {
-        actionPrompt = '[F] BOARD PIRATE WATCHTOWER · [LMB] FIRE CANNON';
+        actionKey = 'F';
+        actionLabel = 'Board Watchtower';
+        actionGold = true;
         if (inputState.interactPressed) {
           boat.setAnchored(true);
           player.spawnOnFoot(new THREE.Vector3(nearbyTower.x + 3.5, 11.2, nearbyTower.z - 3.5), 0, camera.position);
@@ -450,6 +538,14 @@ async function bootstrap(): Promise<void> {
       const allTargets = tempestBoss.alive ? [...enemyManager.targets, tempestBoss] : enemyManager.targets;
       player.update(inputState, islandWorld, oceanSampler, wind, allTargets, dt, elapsed);
 
+      const dungeonPrompt = islandWorld.sunkenDungeon.update(
+        player.position,
+        player.isActive,
+        smallKeys,
+        dt,
+        elapsed,
+        dungeonCallbacks,
+      );
       const npc = islandWorld.findNearbyNpc(player.position);
       const shop = islandWorld.findNearbyShop(player.position);
       const shrine = islandWorld.findNearbyUnlitShrine(player.position);
@@ -457,26 +553,70 @@ async function bootstrap(): Promise<void> {
       const distToBoat = player.position.distanceTo(boat.position);
 
       if (player.isCounterReady) {
-        actionPrompt = '⚡ PARRY COUNTER WINDOW — PRESS ATTACK [LMB / J]!';
+        actionKey = 'J';
+        actionLabel = 'Counter-Slash!';
+        actionGold = true;
+      } else if (dungeonPrompt) {
+        actionKey = dungeonPrompt.key;
+        actionLabel = dungeonPrompt.label;
+        actionGold = !!dungeonPrompt.gold;
+        if (inputState.interactPressed) dungeonPrompt.execute();
       } else if (npc) {
-        actionPrompt = `[F] TALK TO ${npc.name.toUpperCase()}`;
+        actionKey = 'F';
+        actionLabel = `Talk · ${npc.name}`;
         if (inputState.interactPressed) {
-          if (!spokeToElder) {
-            spokeToElder = true;
-            progression.data.gold += 50;
-            progression.save();
-            audio.playTreasureFanfare();
-            hud.startDialogue(STORY_SCRIPTS.elderMarenFirst);
-          } else {
+          if (npc.id === 'elder-maren') {
+            if (!spokeToElder) {
+              spokeToElder = true;
+              progression.data.gold += 50;
+              progression.save();
+              audio.playTreasureFanfare();
+              hud.startDialogue(STORY_SCRIPTS.elderMarenFirst);
+            } else {
+              audio.playCrosswindChime();
+              hud.startDialogue(STORY_SCRIPTS.elderMarenRepeat);
+            }
+          } else if (npc.id === 'pip-lookout') {
+            const spyglassFound = progression.data.openedChestIds.includes('outset-cove-chest');
+            if (spyglassFound && !pipQuestRewarded) {
+              pipQuestRewarded = true;
+              progression.data.gold += 150;
+              progression.save();
+              audio.playTreasureFanfare();
+              hud.startDialogue(STORY_SCRIPTS.pipQuestDone);
+            } else {
+              audio.playCrosswindChime();
+              hud.startDialogue(STORY_SCRIPTS.pipQuestStart);
+            }
+          } else if (npc.id === 'captain-brine') {
+            const towerRaided = progression.data.openedChestIds.includes('watchtower-chest-0');
+            if (towerRaided && !brineQuestRewarded) {
+              brineQuestRewarded = true;
+              progression.data.gold += 200;
+              progression.save();
+              audio.playTreasureFanfare();
+              hud.startDialogue(STORY_SCRIPTS.brineQuestDone);
+            } else {
+              audio.playCrosswindChime();
+              hud.startDialogue(STORY_SCRIPTS.brineQuestStart);
+            }
+          } else if (npc.id === 'scholar-tessa') {
             audio.playCrosswindChime();
-            hud.startDialogue(STORY_SCRIPTS.elderMarenRepeat);
+            hud.startDialogue(STORY_SCRIPTS.tessaLore);
+          } else if (npc.id === 'fisher-otto') {
+            audio.playCrosswindChime();
+            hud.startDialogue(STORY_SCRIPTS.ottoTip);
           }
         }
       } else if (shop) {
-        actionPrompt = `[F] HARBOR OUTFITTER SHOP`;
+        actionKey = 'F';
+        actionLabel = "Mina's Shop";
+        actionGold = true;
         if (inputState.interactPressed) hud.openShop(progression);
       } else if (shrine) {
-        actionPrompt = `[F] IGNITE ${shrine.islandName.toUpperCase()} WIND BEACON`;
+        actionKey = 'F';
+        actionLabel = 'Ignite Beacon';
+        actionGold = true;
         if (inputState.interactPressed) {
           islandWorld.igniteShrine(shrine);
           progression.data.gold += 150;
@@ -493,7 +633,9 @@ async function bootstrap(): Promise<void> {
           checkVictory();
         }
       } else if (chest) {
-        actionPrompt = '[F] OPEN TREASURE CHEST';
+        actionKey = 'F';
+        actionLabel = 'Open Chest';
+        actionGold = true;
         if (inputState.interactPressed) {
           islandWorld.openChest(chest);
           progression.data.gold += chest.rewardGold;
@@ -505,7 +647,8 @@ async function bootstrap(): Promise<void> {
           hud.showToast(`FOUND ${chest.rewardLabel.toUpperCase()}!`, 1.8);
         }
       } else if (distToBoat < 14) {
-        actionPrompt = '[F] BOARD BOREAS & SET SAIL';
+        actionKey = 'F';
+        actionLabel = 'Board Boreas';
         if (inputState.interactPressed) {
           player.despawnToBoat();
           boat.setAnchored(false);
@@ -520,7 +663,9 @@ async function bootstrap(): Promise<void> {
           }
         }
       } else if (player.highlightedGrapple) {
-        actionPrompt = '[G] GRAPPLE TO GOLDEN RING';
+        actionKey = 'G';
+        actionLabel = 'Grapple';
+        actionGold = true;
       }
     }
 
@@ -577,7 +722,10 @@ async function bootstrap(): Promise<void> {
     }
 
     const day = sky.update(elapsed, dt, camera.position);
-    sunLight.position.copy(day.sunDir).multiplyScalar(120);
+    sceneFog.color.copy(day.fogColor);
+    // Keep directional shadow camera centered tightly on the Hero / Boat so sunlight shadows are razor-sharp!
+    sunLight.target.position.set(activePos.x, activePos.y, activePos.z);
+    sunLight.position.copy(activePos).addScaledVector(day.sunDir, 115);
     sunLight.color.copy(day.sunColor);
     oceanMesh.update(elapsed, activePos, day.sunDir, day.sunColor, day.fogColor);
     toonMat.uniforms.uSunDir.value.copy(day.sunDir);
@@ -645,6 +793,7 @@ async function bootstrap(): Promise<void> {
         maxHearts: player.maxHearts,
         stamina: player.stamina,
         gold: progression.data.gold,
+        smallKeys,
         beaconsLit: litCount,
         totalBeacons: islandWorld.islands.length,
         serpentAlive: seaEncounters.serpentAlive,
@@ -656,7 +805,9 @@ async function bootstrap(): Promise<void> {
         showBossBar: showTempestBar || showSerpentBar,
         dayLabel: day.label,
         activeQuestText: getActiveQuestText(litCount),
-        actionPrompt,
+        actionKey,
+        actionLabel,
+        actionGold,
         isCounterReady: player.isCounterReady,
         isGliding: player.isGliding,
         isLockedOn: player.lockedTarget !== null && player.lockedTarget.alive,
@@ -666,7 +817,7 @@ async function bootstrap(): Promise<void> {
     );
     hud.updateWorldPopups(camera, rawDt);
 
-    renderer.render(scene, camera);
+    composer.render();
   };
 
   requestAnimationFrame(tick);

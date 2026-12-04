@@ -66,6 +66,14 @@ export class LootDropManager {
     kinds.forEach((k, idx) => this.spawnOne(k, origin, idx, kinds.length));
   }
 
+  spawnPotDrop(origin: THREE.Vector3, heroMissingHearts: boolean): void {
+    if (heroMissingHearts && Math.random() < 0.45) {
+      this.spawnOne('heart', origin, 0, 1);
+    } else {
+      this.spawnOne(Math.random() < 0.25 ? 'rupee_blue' : 'rupee_green', origin, 0, 1);
+    }
+  }
+
   private spawnOne(kind: LootKind, origin: THREE.Vector3, idx: number, total: number): void {
     const holder = new THREE.Group();
     const color =

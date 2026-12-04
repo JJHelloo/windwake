@@ -22,7 +22,7 @@ export class StylizedSkyDome {
   public readonly sunDir = SUN_DIRECTION.clone();
   public readonly sunColor = PALETTE.sunWarm.clone();
   public readonly fogColor = PALETTE.fogTint.clone();
-  public timeOfDay = 0.24;
+  public timeOfDay = 0.16;
 
   private readonly dayZenith = new THREE.Color('#1B7BF0');
   private readonly dayHorizon = new THREE.Color('#ADEBFF');
@@ -139,7 +139,7 @@ export class StylizedSkyDome {
   }
 
   update(time: number, dt: number, cameraPos: THREE.Vector3): DayCycleState {
-    this.timeOfDay = (this.timeOfDay + dt / 300) % 1;
+    this.timeOfDay = (this.timeOfDay + dt / 720) % 1;
     const angle = this.timeOfDay * Math.PI * 2;
     const elev = Math.sin(angle);
 
