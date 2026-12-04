@@ -1,0 +1,17 @@
+{
+    "name": "WindWake.Sailing",
+    "rootNamespace": "WindWake.Sailing",
+    "references": [
+        "WindWake.Core",
+        "WindWake.World"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

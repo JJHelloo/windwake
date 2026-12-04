@@ -1,0 +1,43 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" editor-extension-mode="False">
+    <Style src="../Styles/SailingHud.uss" />
+    <ui:VisualElement name="hud-root" class="hud-root">
+        <ui:VisualElement class="hud-top-row">
+            <ui:VisualElement class="hud-card">
+                <ui:Label text="WINDWAKE" class="surge-label" />
+                <ui:Label text="MILESTONE 1 · OCEAN &amp; SAILING TOY" class="controls-line" />
+            </ui:VisualElement>
+
+            <ui:VisualElement name="compass-card" class="hud-card compass-card">
+                <ui:Label text="WIND COMPASS" class="compass-title" />
+                <ui:VisualElement name="compass-host" class="compass-canvas" />
+                <ui:Label name="wind-state-badge" text="DOWNWIND" class="wind-state-badge" />
+            </ui:VisualElement>
+        </ui:VisualElement>
+
+        <ui:VisualElement class="hud-bottom-row">
+            <ui:VisualElement class="hud-card controls-card">
+                <ui:Label text="A / D  Rudder Steer" class="controls-line" />
+                <ui:Label text="W / S  Sail Trim / Brake" class="controls-line" />
+                <ui:Label text="SHIFT  Crosswind Surge" class="controls-line" />
+                <ui:Label text="SPACE  Wave Hop" class="controls-line" />
+                <ui:Label text="Q / E  Shift Wind · RMB Orbit" class="controls-line" />
+            </ui:VisualElement>
+
+            <ui:VisualElement class="hud-card surge-panel">
+                <ui:VisualElement class="surge-header">
+                    <ui:Label text="CROSSWIND SURGE" class="surge-label" />
+                    <ui:Label name="surge-status" text="CATCH CROSSWIND" class="surge-status" />
+                </ui:VisualElement>
+                <ui:VisualElement class="surge-track">
+                    <ui:VisualElement name="surge-fill" class="surge-fill" />
+                </ui:VisualElement>
+                <ui:VisualElement class="telemetry-row">
+                    <ui:Label name="speed-value" text="0.0 KN" class="speed-readout" />
+                    <ui:Label name="hop-pip" text="WAVE HOP READY" class="hop-pip" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement style="width: 240px;" />
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>

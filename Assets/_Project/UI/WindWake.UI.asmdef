@@ -1,0 +1,18 @@
+{
+    "name": "WindWake.UI",
+    "rootNamespace": "WindWake.UI",
+    "references": [
+        "WindWake.Core",
+        "WindWake.World",
+        "WindWake.Sailing"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

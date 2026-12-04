@@ -1,0 +1,22 @@
+{
+    "name": "WindWake.Editor",
+    "rootNamespace": "WindWake.Editor",
+    "references": [
+        "WindWake.Core",
+        "WindWake.World",
+        "WindWake.Sailing",
+        "WindWake.UI",
+        "WindWake.Bootstrap"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
