@@ -1,9 +1,31 @@
 import type { ProceduralSeaAudio } from '../core/audio';
+import type { ProgressionManager } from '../core/progression';
 import type { PointOfSail } from '../sailing/windSystem';
+import type { IslandDef } from '../world/islands';
+
+export interface RadarBlip {
+  dx: number;
+  dz: number;
+  color: string;
+  size: number;
+}
+
+export interface SeaChartContext {
+  islands: IslandDef[];
+  playerX: number;
+  playerZ: number;
+  watchtowers: { x: number; z: number }[];
+  serpentAlive: boolean;
+  serpentX: number;
+  serpentZ: number;
+  tempestAlive: boolean;
+}
 
 export interface HudTelemetry {
+  mode: 'Sailing' | 'OnFoot';
   windRelDeg: number;
   boatRelDeg: number;
+  camYawRad: number;
   pointOfSail: PointOfSail;
   isSweetSpot: boolean;
   surgeCharge: number;
@@ -11,53 +33,92 @@ export interface HudTelemetry {
   isSurging: boolean;
   metersPerSec: number;
   canWaveHop: boolean;
+  hearts: number;
+  maxHearts: number;
+  stamina: number;
+  gold: number;
+  beaconsLit: number;
+  totalBeacons: number;
+  serpentAlive: boolean;
+  tempestAlive: boolean;
+  bossName: string;
+  bossHpRatio: number;
+  showBossBar: boolean;
+  dayLabel: string;
+  actionPrompt: string;
+  isCounterReady: boolean;
+  isGliding: boolean;
+  radarBlips: RadarBlip[];
 }
 
 export class SailingHud {
   private readonly compassCanvas: HTMLCanvasElement;
   private readonly compassCtx: CanvasRenderingContext2D;
   private readonly windBadge: HTMLElement;
+  private readonly centerTitle: HTMLElement;
   private readonly surgeFill: HTMLElement;
   private readonly surgeStatus: HTMLElement;
   private readonly speedValue: HTMLElement;
   private readonly hopPip: HTMLElement;
+  private readonly heartsEl: HTMLElement;
+  private readonly goldEl: HTMLElement;
+  private readonly objectivesEl: HTMLElement;
+  private readonly controlsEl: HTMLElement;
+  private readonly promptEl: HTMLElement;
   private readonly toastEl: HTMLElement;
-  private toastTimer = 0;
+  private readonly bossBarEl: HTMLElement;
+  private readonly bossNameEl: HTMLElement;
+  private readonly bossFillEl: HTMLElement;
+  private readonly mapModal: HTMLElement;
+  private readonly chartCanvas: HTMLCanvasElement;
+  private readonly warpList: HTMLElement;
+  private readonly shopModal: HTMLElement;
+  private readonly shopList: HTMLElement;
+  private readonly titleOverlay: HTMLElement;
 
-  constructor(container: HTMLElement, audio: ProceduralSeaAudio) {
+  private toastTimer = 0;
+  private lastMode: 'Sailing' | 'OnFoot' | null = null;
+  public isMapOpen = false;
+  public isShopOpen = false;
+  public isTitleVisible = true;
+
+  constructor(
+    container: HTMLElement,
+    audio: ProceduralSeaAudio,
+    hasSave: boolean,
+    private readonly onStartVoyage: (continueSave: boolean) => void,
+    private readonly onWarpIsland: (island: IslandDef) => void,
+    private readonly onPurchase: (item: 'heart' | 'blade' | 'sail' | 'cannon') => void,
+  ) {
     const hud = document.createElement('div');
     hud.className = 'hud-root';
     hud.innerHTML = `
       <div class="hud-row">
-        <div class="hud-card">
-          <div class="title-row">
-            <div>
-              <div class="brand-title">WINDWAKE</div>
-              <div class="brand-sub">MILESTONE 1 · OCEAN &amp; SAILING TOY</div>
-            </div>
-            <button id="audio-toggle" class="audio-btn" type="button">🔊 SFX</button>
+        <div class="hud-card status-card">
+          <div class="status-top">
+            <span id="hearts-row" class="hearts-row">♥♥♥♥♥</span>
+            <span id="gold-counter" class="gold-counter">0 G</span>
+          </div>
+          <div id="objective-list" class="objective-list"></div>
+          <div class="top-actions">
+            <button id="audio-toggle" class="hud-btn" type="button">🔊 SFX</button>
+            <button id="map-toggle" class="hud-btn" type="button">🗺 SEA CHART [M]</button>
           </div>
         </div>
 
         <div class="hud-card compass-card">
-          <div class="compass-title">WIND COMPASS</div>
-          <canvas id="wind-compass" class="compass-canvas" width="264" height="264"></canvas>
+          <div class="compass-title">SEA RADAR &amp; WIND</div>
+          <canvas id="wind-compass" class="compass-canvas" width="272" height="272"></canvas>
           <div id="wind-state-badge" class="wind-badge">CROSSWIND ★</div>
         </div>
       </div>
 
       <div class="hud-row hud-row-bottom">
-        <div class="hud-card controls-card">
-          <div><b>A / D</b> Rudder Steer</div>
-          <div><b>W / S</b> Sail Trim / Brake</div>
-          <div><b class="gold">SHIFT</b> Crosswind Surge</div>
-          <div><b class="teal">SPACE</b> Wave Hop</div>
-          <div><b>Q / E</b> Shift Wind · Drag Orbit</div>
-        </div>
+        <div id="controls-card" class="hud-card controls-card"></div>
 
-        <div class="hud-card surge-panel">
+        <div class="hud-card center-panel">
           <div class="surge-header">
-            <span class="surge-title">CROSSWIND SURGE</span>
+            <span id="center-title" class="surge-title">CROSSWIND SURGE</span>
             <span id="surge-status" class="surge-status">CHARGING...</span>
           </div>
           <div class="surge-track">
@@ -73,21 +134,89 @@ export class SailingHud {
       </div>
     `;
 
+    const prompt = document.createElement('div');
+    prompt.className = 'action-prompt';
+    prompt.id = 'action-prompt';
+
     const toast = document.createElement('div');
     toast.className = 'toast-banner';
     toast.id = 'hud-toast';
 
-    container.appendChild(hud);
-    container.appendChild(toast);
+    const bossBar = document.createElement('div');
+    bossBar.className = 'boss-bar';
+    bossBar.innerHTML = `
+      <div id="boss-name" class="boss-name">LEVIATHAN OF THE WAKE</div>
+      <div class="boss-track"><div id="boss-fill" class="boss-fill"></div></div>
+    `;
+
+    // Sea Chart & Fast-Travel Warp Modal
+    const mapModal = document.createElement('div');
+    mapModal.className = 'map-modal';
+    mapModal.id = 'map-modal';
+    mapModal.innerHTML = `
+      <div class="map-box" style="max-height:90vh;overflow:auto;">
+        <div class="map-title">GREAT SEA CHART · WARP MELODY</div>
+        <div class="map-sub">7 Islands · Ignite any summit Wind Beacon to unlock instant fast-travel.</div>
+        <canvas id="sea-chart-canvas" class="sea-chart-canvas" width="840" height="480"></canvas>
+        <div id="warp-list" class="warp-list"></div>
+        <button id="map-close" class="hud-btn" type="button">CLOSE [M]</button>
+      </div>
+    `;
+
+    // Harbor Upgrade Shop Modal
+    const shopModal = document.createElement('div');
+    shopModal.className = 'map-modal';
+    shopModal.id = 'shop-modal';
+    shopModal.innerHTML = `
+      <div class="map-box">
+        <div class="map-title">HARBOR OUTFITTER · UPGRADES</div>
+        <div class="map-sub">Spend salvaged &amp; battle Gold to upgrade your Hero and Ship.</div>
+        <div id="shop-list" class="warp-list"></div>
+        <button id="shop-close" class="hud-btn" type="button">LEAVE SHOP</button>
+      </div>
+    `;
+
+    // Live Cinematic Title Overlay
+    const titleOverlay = document.createElement('div');
+    titleOverlay.className = 'title-overlay';
+    titleOverlay.id = 'title-overlay';
+    titleOverlay.innerHTML = `
+      <div class="title-logo">WINDWAKE</div>
+      <div class="title-tagline">THE GREAT SEA · 3D OCEAN ACTION-ADVENTURE</div>
+      <div class="title-buttons">
+        ${hasSave ? '<button id="btn-continue" class="title-cta" type="button">CONTINUE VOYAGE</button>' : ''}
+        <button id="btn-start" class="title-cta ${hasSave ? 'secondary' : ''}" type="button">${hasSave ? 'NEW VOYAGE' : 'SET SAIL'}</button>
+      </div>
+      <div class="title-features">
+        7 Explorable Islands · Seamless Disembark · Paraglider &amp; Grappling Hook · 3-Hit Combo &amp; Slow-Mo Parry · Boat Cannon · Sonar Salvage · Sea-Serpent &amp; Tempest Construct Bosses
+      </div>
+    `;
+
+    container.append(hud, prompt, toast, bossBar, mapModal, shopModal, titleOverlay);
 
     this.compassCanvas = hud.querySelector('#wind-compass') as HTMLCanvasElement;
     this.compassCtx = this.compassCanvas.getContext('2d')!;
     this.windBadge = hud.querySelector('#wind-state-badge') as HTMLElement;
+    this.centerTitle = hud.querySelector('#center-title') as HTMLElement;
     this.surgeFill = hud.querySelector('#surge-fill') as HTMLElement;
     this.surgeStatus = hud.querySelector('#surge-status') as HTMLElement;
     this.speedValue = hud.querySelector('#speed-value') as HTMLElement;
     this.hopPip = hud.querySelector('#hop-pip') as HTMLElement;
+    this.heartsEl = hud.querySelector('#hearts-row') as HTMLElement;
+    this.goldEl = hud.querySelector('#gold-counter') as HTMLElement;
+    this.objectivesEl = hud.querySelector('#objective-list') as HTMLElement;
+    this.controlsEl = hud.querySelector('#controls-card') as HTMLElement;
+    this.promptEl = prompt;
     this.toastEl = toast;
+    this.bossBarEl = bossBar;
+    this.bossNameEl = bossBar.querySelector('#boss-name') as HTMLElement;
+    this.bossFillEl = bossBar.querySelector('#boss-fill') as HTMLElement;
+    this.mapModal = mapModal;
+    this.chartCanvas = mapModal.querySelector('#sea-chart-canvas') as HTMLCanvasElement;
+    this.warpList = mapModal.querySelector('#warp-list') as HTMLElement;
+    this.shopModal = shopModal;
+    this.shopList = shopModal.querySelector('#shop-list') as HTMLElement;
+    this.titleOverlay = titleOverlay;
 
     const audioBtn = hud.querySelector('#audio-toggle') as HTMLButtonElement;
     audioBtn.addEventListener('click', () => {
@@ -95,9 +224,113 @@ export class SailingHud {
       audio.setMuted(!audio.isMuted);
       audioBtn.textContent = audio.isMuted ? '🔇 MUTED' : '🔊 SFX';
     });
+
+    (mapModal.querySelector('#map-close') as HTMLButtonElement).addEventListener('click', () => this.closeMap());
+    (shopModal.querySelector('#shop-close') as HTMLButtonElement).addEventListener('click', () => this.closeShop());
+
+    titleOverlay.querySelector('#btn-continue')?.addEventListener('click', () => {
+      audio.unlock();
+      this.hideTitle();
+      this.onStartVoyage(true);
+    });
+    titleOverlay.querySelector('#btn-start')?.addEventListener('click', () => {
+      audio.unlock();
+      this.hideTitle();
+      this.onStartVoyage(false);
+    });
   }
 
-  showToast(message: string, durationSec = 1.35): void {
+  hideTitle(): void {
+    this.isTitleVisible = false;
+    this.titleOverlay.classList.add('hidden');
+  }
+
+  toggleMap(ctx: SeaChartContext): void {
+    if (this.isMapOpen) this.closeMap();
+    else this.openMap(ctx);
+  }
+
+  openMap(ctx: SeaChartContext): void {
+    this.closeShop();
+    this.isMapOpen = true;
+    this.mapModal.classList.add('open');
+    this.drawSeaChart(ctx);
+    this.warpList.innerHTML = '';
+
+    for (const isl of ctx.islands) {
+      const row = document.createElement('div');
+      row.className = 'warp-item';
+      row.innerHTML = `
+        <div>
+          <div style="font-weight:800;font-size:12.5px">${isl.name} <span style="opacity:0.65;font-weight:500">· ${isl.subtitle}</span></div>
+          <div style="font-size:11px;color:${isl.warpUnlocked ? '#2ED3C6' : 'rgba(235,246,255,0.6)'}">
+            ${isl.warpUnlocked ? '★ Wind Beacon Lit — Warp Ready' : 'Unlit — Ignite summit Wind Beacon'}
+          </div>
+        </div>
+      `;
+      const btn = document.createElement('button');
+      btn.className = 'warp-btn';
+      btn.textContent = isl.warpUnlocked ? 'WARP' : 'LOCKED';
+      btn.disabled = !isl.warpUnlocked;
+      btn.addEventListener('click', () => {
+        this.closeMap();
+        this.onWarpIsland(isl);
+      });
+      row.appendChild(btn);
+      this.warpList.appendChild(row);
+    }
+  }
+
+  closeMap(): void {
+    this.isMapOpen = false;
+    this.mapModal.classList.remove('open');
+  }
+
+  openShop(prog: ProgressionManager): void {
+    this.closeMap();
+    this.isShopOpen = true;
+    this.shopModal.classList.add('open');
+    this.renderShopItems(prog);
+  }
+
+  renderShopItems(prog: ProgressionManager): void {
+    this.shopList.innerHTML = '';
+    const d = prog.data;
+    const entries: { id: 'heart' | 'blade' | 'sail' | 'cannon'; name: string; desc: string; cost: number; owned: boolean }[] = [
+      { id: 'heart', name: `Heart Container (${d.upgrades.extraHearts}/3)`, desc: '+1 Max Heart & Full Heal', cost: 150, owned: d.upgrades.extraHearts >= 3 },
+      { id: 'blade', name: 'Gale-Forged Blade', desc: '+65% Sword Combo & Counter Damage', cost: 220, owned: d.upgrades.galeBlade },
+      { id: 'sail', name: 'Swift Sail', desc: '+22% Sailing Speed & Crosswind Charge', cost: 250, owned: d.upgrades.swiftSail },
+      { id: 'cannon', name: 'Heavy Brass Cannon', desc: '2x Boat Cannon Damage vs Bosses', cost: 200, owned: d.upgrades.heavyCannon },
+    ];
+
+    for (const item of entries) {
+      const row = document.createElement('div');
+      row.className = 'warp-item';
+      row.innerHTML = `
+        <div>
+          <div style="font-weight:800;font-size:13px">${item.name}</div>
+          <div style="font-size:11px;color:rgba(235,246,255,0.72)">${item.desc}</div>
+        </div>
+      `;
+      const btn = document.createElement('button');
+      btn.className = 'warp-btn';
+      btn.textContent = item.owned ? 'OWNED' : `${item.cost} G`;
+      btn.disabled = item.owned || d.gold < item.cost;
+      btn.addEventListener('click', () => {
+        this.onPurchase(item.id);
+        this.renderShopItems(prog);
+      });
+      row.appendChild(btn);
+      this.shopList.appendChild(row);
+    }
+  }
+
+  closeShop(): void {
+    this.isShopOpen = false;
+    this.shopModal.classList.remove('open');
+  }
+
+  showToast(message: string, durationSec = 1.4): void {
     this.toastEl.textContent = message;
     this.toastEl.classList.add('visible');
     this.toastTimer = durationSec;
@@ -106,12 +339,70 @@ export class SailingHud {
   update(t: HudTelemetry, dt: number): void {
     if (this.toastTimer > 0) {
       this.toastTimer -= dt;
-      if (this.toastTimer <= 0) {
-        this.toastEl.classList.remove('visible');
+      if (this.toastTimer <= 0) this.toastEl.classList.remove('visible');
+    }
+
+    this.heartsEl.textContent = '♥'.repeat(t.hearts) + '♡'.repeat(Math.max(0, t.maxHearts - t.hearts));
+    this.goldEl.innerHTML = `${t.gold} G <span class="day-badge">${t.dayLabel}</span>`;
+
+    const beaconsDone = t.beaconsLit >= t.totalBeacons;
+    this.objectivesEl.innerHTML = `
+      <div class="${beaconsDone ? 'done' : ''}">• Wind Beacons: ${t.beaconsLit} / ${t.totalBeacons}</div>
+      <div class="${!t.serpentAlive ? 'done' : ''}">• Sea-Serpent: ${!t.serpentAlive ? 'SLAIN ★' : 'North Sea'}</div>
+      <div class="${!t.tempestAlive ? 'done' : ''}">• Tempest Construct: ${!t.tempestAlive ? 'DEFEATED ★' : 'Tempest Citadel'}</div>
+    `;
+
+    if (this.lastMode !== t.mode) {
+      this.lastMode = t.mode;
+      if (t.mode === 'Sailing') {
+        this.controlsEl.innerHTML = `
+          <div><b>W/A/S/D</b> Sail &amp; Rudder</div>
+          <div><b class="gold">SHIFT</b> Crosswind Surge</div>
+          <div><b class="teal">SPACE</b> Wave Hop</div>
+          <div><b>LMB / J</b> Cannon · <b>R</b> Sonar</div>
+          <div><b>F</b> Disembark / Salvage · <b>M</b> Chart</div>
+        `;
+      } else {
+        this.controlsEl.innerHTML = `
+          <div><b>W/A/S/D</b> Run · <b>SPACE</b> Jump / Glide</div>
+          <div><b class="gold">LMB / J</b> 3-Hit Sword Combo</div>
+          <div><b class="teal">RMB / K</b> Parry → Slow-Mo Counter</div>
+          <div><b>SHIFT</b> Dodge Roll · <b>G</b> Grapple</div>
+          <div><b>TAB / L</b> Lock-On · <b>F</b> Interact/Board</div>
+        `;
       }
     }
 
-    // Wind state badge
+    this.bossBarEl.classList.toggle('visible', t.showBossBar);
+    this.bossNameEl.textContent = t.bossName;
+    this.bossFillEl.style.width = `${Math.max(0, Math.min(100, t.bossHpRatio * 100)).toFixed(1)}%`;
+
+    if (t.actionPrompt) {
+      this.promptEl.textContent = t.actionPrompt;
+      this.promptEl.classList.add('visible');
+    } else {
+      this.promptEl.classList.remove('visible');
+    }
+
+    if (t.mode === 'Sailing') {
+      this.centerTitle.textContent = 'CROSSWIND SURGE';
+      const pct = Math.max(0, Math.min(100, t.surgeCharge * 100));
+      this.surgeFill.style.width = `${pct.toFixed(1)}%`;
+      this.surgeFill.classList.toggle('ready', t.isSurging || t.canActivateSurge);
+      this.surgeStatus.textContent = t.isSurging ? 'SURGING!' : t.canActivateSurge ? 'SHIFT TO SURGE!' : t.isSweetSpot ? 'CHARGING...' : 'CATCH CROSSWIND';
+      this.speedValue.textContent = `${(t.metersPerSec * 1.94384).toFixed(1)} KN`;
+      this.hopPip.textContent = t.canWaveHop ? 'WAVE HOP READY' : 'HOP RECOVERING';
+      this.hopPip.classList.toggle('cooling', !t.canWaveHop);
+    } else {
+      this.centerTitle.textContent = 'STAMINA · ON FOOT';
+      this.surgeFill.style.width = `${(t.stamina * 100).toFixed(1)}%`;
+      this.surgeFill.classList.toggle('ready', t.isCounterReady);
+      this.surgeStatus.textContent = t.isCounterReady ? '⚡ COUNTER WINDOW!' : t.isGliding ? 'PARAGLIDING' : 'EXPLORING';
+      this.speedValue.textContent = `${t.metersPerSec.toFixed(1)} M/S`;
+      this.hopPip.textContent = t.isCounterReady ? 'PRESS ATTACK!' : 'PARRY READY [RMB]';
+      this.hopPip.classList.toggle('cooling', false);
+    }
+
     this.windBadge.classList.remove('sweet', 'irons');
     if (t.pointOfSail === 'CrosswindSweetSpot') {
       this.windBadge.textContent = 'CROSSWIND ★';
@@ -125,134 +416,154 @@ export class SailingHud {
       this.windBadge.classList.add('irons');
     }
 
-    // Surge gauge
-    const pct = Math.max(0, Math.min(100, t.surgeCharge * 100));
-    this.surgeFill.style.width = `${pct.toFixed(1)}%`;
-    this.surgeFill.classList.toggle('ready', t.isSurging || t.canActivateSurge);
-
-    if (t.isSurging) this.surgeStatus.textContent = 'SURGING!';
-    else if (t.canActivateSurge) this.surgeStatus.textContent = 'SHIFT TO SURGE!';
-    else if (t.isSweetSpot) this.surgeStatus.textContent = 'CHARGING...';
-    else this.surgeStatus.textContent = 'CATCH CROSSWIND';
-
-    // Speed & Wave Hop
-    const knots = t.metersPerSec * 1.94384;
-    this.speedValue.textContent = `${knots.toFixed(1)} KN`;
-
-    this.hopPip.textContent = t.canWaveHop ? 'WAVE HOP READY' : 'HOP RECOVERING';
-    this.hopPip.classList.toggle('cooling', !t.canWaveHop);
-
-    this.drawCompass(t.windRelDeg, t.boatRelDeg, t.isSweetSpot, t.isSurging);
+    this.drawCompassAndRadar(t);
   }
 
-  private drawCompass(windDeg: number, boatDeg: number, isSweet: boolean, isSurging: boolean): void {
+  private drawSeaChart(c: SeaChartContext): void {
+    const ctx = this.chartCanvas.getContext('2d');
+    if (!ctx) return;
+    const w = this.chartCanvas.width;
+    const h = this.chartCanvas.height;
+
+    ctx.fillStyle = '#0D274D';
+    ctx.fillRect(0, 0, w, h);
+
+    // Classic Wind-Waker-style Sea Chart grid lines
+    ctx.strokeStyle = 'rgba(181, 235, 253, 0.14)';
+    ctx.lineWidth = 1.5;
+    for (let gx = 1; gx < 6; gx++) {
+      ctx.beginPath(); ctx.moveTo((w / 6) * gx, 0); ctx.lineTo((w / 6) * gx, h); ctx.stroke();
+    }
+    for (let gy = 1; gy < 4; gy++) {
+      ctx.beginPath(); ctx.moveTo(0, (h / 4) * gy); ctx.lineTo(w, (h / 4) * gy); ctx.stroke();
+    }
+
+    const toX = (wx: number) => w * 0.5 + (wx / 380) * (w * 0.44);
+    const toY = (wz: number) => h * 0.55 - ((wz - 70) / 420) * (h * 0.46);
+
+    // Pirate Watchtowers
+    for (const wt of c.watchtowers) {
+      ctx.fillStyle = '#E53D3D';
+      ctx.fillRect(toX(wt.x) - 5, toY(wt.z) - 5, 10, 10);
+    }
+
+    // Sea-Serpent Boss patrol icon
+    if (c.serpentAlive) {
+      ctx.beginPath();
+      ctx.arc(toX(c.serpentX), toY(c.serpentZ), 13, 0, Math.PI * 2);
+      ctx.strokeStyle = '#FF8B2E';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.fillStyle = '#FF8B2E';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText('🐍 LEVIATHAN', toX(c.serpentX) + 16, toY(c.serpentZ) + 5);
+    }
+
+    // All 7 Islands
+    for (const isl of c.islands) {
+      const ix = toX(isl.center.x);
+      const iy = toY(isl.center.z);
+      ctx.beginPath();
+      ctx.arc(ix, iy, 15, 0, Math.PI * 2);
+      ctx.fillStyle = isl.style === 'citadel' ? '#7B2D4E' : isl.warpUnlocked ? '#2ED3C6' : '#47BD61';
+      ctx.fill();
+      ctx.strokeStyle = isl.warpUnlocked ? '#FFD147' : '#FFF5E1';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFF5E1';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.fillText(isl.name, ix + 19, iy + 5);
+    }
+
+    // Live Player Position Marker
+    const px = toX(c.playerX);
+    const py = toY(c.playerZ);
+    ctx.beginPath();
+    ctx.arc(px, py, 8, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFD147';
+    ctx.fill();
+    ctx.strokeStyle = '#102442';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+
+  private drawCompassAndRadar(t: HudTelemetry): void {
     const ctx = this.compassCtx;
     const w = this.compassCanvas.width;
     const h = this.compassCanvas.height;
     const cx = w * 0.5;
     const cy = h * 0.5;
     const r = w * 0.44;
+    const degToRad = Math.PI / 180;
 
     ctx.clearRect(0, 0, w, h);
-
-    // Dial background
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(11, 28, 54, 0.92)';
     ctx.fill();
 
-    // Crosswind sweet-spot arcs (50..115 deg off wind on both sides)
-    const windRad = ((windDeg - 90) * Math.PI) / 180;
-    const degToRad = Math.PI / 180;
-    ctx.strokeStyle = isSurging
-      ? '#FFD147'
-      : isSweet
-        ? 'rgba(255, 209, 71, 0.92)'
-        : 'rgba(46, 211, 198, 0.45)';
-    ctx.lineWidth = 12;
+    const windRad = (t.windRelDeg - 90) * degToRad;
+    ctx.strokeStyle = t.isSurging ? '#FFD147' : t.isSweetSpot ? 'rgba(255, 209, 71, 0.92)' : 'rgba(46, 211, 198, 0.42)';
+    ctx.lineWidth = 10;
     ctx.lineCap = 'butt';
+    ctx.beginPath(); ctx.arc(cx, cy, r - 7, windRad + 50 * degToRad, windRad + 115 * degToRad); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, r - 7, windRad - 115 * degToRad, windRad - 50 * degToRad); ctx.stroke();
 
-    ctx.beginPath();
-    ctx.arc(cx, cy, r - 9, windRad + 50 * degToRad, windRad + 115 * degToRad);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(cx, cy, r - 9, windRad - 115 * degToRad, windRad - 50 * degToRad);
-    ctx.stroke();
-
-    // Outer bezel
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.strokeStyle = isSweet ? '#FFD147' : 'rgba(181, 235, 253, 0.65)';
-    ctx.lineWidth = isSweet ? 5 : 3.5;
-    ctx.stroke();
-
-    // Compass ticks
-    ctx.strokeStyle = 'rgba(255, 245, 225, 0.42)';
-    ctx.lineWidth = 3;
-    for (let i = 0; i < 8; i++) {
-      const a = i * 45 * degToRad;
-      const dx = Math.sin(a);
-      const dy = -Math.cos(a);
-      const inner = i % 2 === 0 ? r - 20 : r - 12;
+    const radarRange = 420;
+    const cosCam = Math.cos(t.camYawRad);
+    const sinCam = Math.sin(t.camYawRad);
+    for (const blip of t.radarBlips) {
+      const fwdProj = blip.dx * sinCam + blip.dz * cosCam;
+      const rightProj = -blip.dx * cosCam + blip.dz * sinCam;
+      let nx = rightProj / radarRange;
+      let ny = -fwdProj / radarRange;
+      const dist = Math.hypot(nx, ny);
+      if (dist > 0.84) { nx = (nx / dist) * 0.84; ny = (ny / dist) * 0.84; }
       ctx.beginPath();
-      ctx.moveTo(cx + dx * inner, cy + dy * inner);
-      ctx.lineTo(cx + dx * (r - 3), cy + dy * (r - 3));
-      ctx.stroke();
+      ctx.arc(cx + nx * r, cy + ny * r, blip.size, 0, Math.PI * 2);
+      ctx.fillStyle = blip.color;
+      ctx.fill();
     }
 
-    // Wind arrow
-    const wRad = windDeg * degToRad;
-    const wFx = Math.sin(wRad);
-    const wFy = -Math.cos(wRad);
-    const wRx = Math.cos(wRad);
-    const wRy = Math.sin(wRad);
-    const tipX = cx + wFx * (r * 0.72);
-    const tipY = cy + wFy * (r * 0.72);
-    const tailX = cx - wFx * (r * 0.44);
-    const tailY = cy - wFy * (r * 0.44);
-    const baseX = tipX - wFx * 26;
-    const baseY = tipY - wFy * 26;
-
-    const arrowCol = isSurging ? '#FFD147' : '#E53D3D';
-    ctx.strokeStyle = arrowCol;
-    ctx.lineWidth = 8;
-    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(tailX, tailY);
-    ctx.lineTo(baseX, baseY);
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = t.isSweetSpot ? '#FFD147' : 'rgba(181, 235, 253, 0.62)';
+    ctx.lineWidth = 4;
     ctx.stroke();
+
+    const wRad = t.windRelDeg * degToRad;
+    const wFx = Math.sin(wRad), wFy = -Math.cos(wRad);
+    const wRx = Math.cos(wRad), wRy = Math.sin(wRad);
+    const tipX = cx + wFx * (r * 0.68), tipY = cy + wFy * (r * 0.68);
+    const tailX = cx - wFx * (r * 0.34), tailY = cy - wFy * (r * 0.34);
+    const baseX = tipX - wFx * 22, baseY = tipY - wFy * 22;
+    const arrowCol = t.isSurging ? '#FFD147' : '#E53D3D';
+
+    ctx.strokeStyle = arrowCol;
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(tailX, tailY); ctx.lineTo(baseX, baseY); ctx.stroke();
 
     ctx.fillStyle = arrowCol;
     ctx.beginPath();
     ctx.moveTo(tipX, tipY);
-    ctx.lineTo(baseX + wRx * 15, baseY + wRy * 15);
-    ctx.lineTo(baseX - wRx * 15, baseY - wRy * 15);
+    ctx.lineTo(baseX + wRx * 12, baseY + wRy * 12);
+    ctx.lineTo(baseX - wRx * 12, baseY - wRy * 12);
     ctx.closePath();
     ctx.fill();
 
-    // Boat heading chevron
-    const bRad = boatDeg * degToRad;
-    const bFx = Math.sin(bRad);
-    const bFy = -Math.cos(bRad);
-    const bRx = Math.cos(bRad);
-    const bRy = Math.sin(bRad);
-    const bTipX = cx + bFx * (r * 0.56);
-    const bTipY = cy + bFy * (r * 0.56);
-
+    const bRad = t.boatRelDeg * degToRad;
+    const bFx = Math.sin(bRad), bFy = -Math.cos(bRad);
+    const bRx = Math.cos(bRad), bRy = Math.sin(bRad);
+    const bTipX = cx + bFx * 18, bTipY = cy + bFy * 18;
     ctx.strokeStyle = '#FFF5E1';
-    ctx.lineWidth = 5;
+    ctx.lineWidth = 4.5;
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(bTipX - bFx * 24 - bRx * 14, bTipY - bFy * 24 - bRy * 14);
+    ctx.moveTo(bTipX - bFx * 18 - bRx * 11, bTipY - bFy * 18 - bRy * 11);
     ctx.lineTo(bTipX, bTipY);
-    ctx.lineTo(bTipX - bFx * 24 + bRx * 14, bTipY - bFy * 24 + bRy * 14);
+    ctx.lineTo(bTipX - bFx * 18 + bRx * 11, bTipY - bFy * 18 + bRy * 11);
     ctx.stroke();
-
-    // Brass center pin
-    ctx.beginPath();
-    ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#FFD147';
-    ctx.fill();
   }
 }

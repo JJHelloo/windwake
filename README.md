@@ -56,7 +56,7 @@ Open **http://127.0.0.1:5173/** in your browser.
 
 1. Create or open a **Unity 6 LTS (`6000.x`) Universal 3D (URP)** project (`com.unity.template.urp-blank`, which includes URP and `com.unity.inputsystem`).
 2. Copy `Assets/_Project/` into your Unity project's `Assets/` folder (or open this repository inside a Unity 6 URP project).
-3. In the Unity menu bar, select **`WindWake → Setup Milestone 1 — Ocean & Sailing Toy`** to generate default `ScriptableObject` configs and save `Assets/_Project/Scenes/MainSea.unity`.
+3. In the Unity menu bar, select **`WindWake → Setup Full Great Sea Adventure (7 Islands + Bosses)`** (or **`WindWake → Setup Milestone 1`** for the pure ocean sandbox) to generate default configs and save the playable scene.
 4. Press **Play** to sail, or run **EditMode Tests** via **Window → General → Test Runner**.
 
 ---
@@ -66,7 +66,7 @@ Open **http://127.0.0.1:5173/** in your browser.
 See **[GDD.md](./GDD.md)** for full physics parameters, shader design, and the 5-milestone vertical slice roadmap:
 
 - [x] **Milestone 1:** Stylized Gerstner Ocean & Sailing Toy (Unity C#/URP + Live Web Three.js Build)
-- [ ] **Milestone 2:** Seamless Island Traversal (3 Procedural Islands, Disembark/Board, Roll, Paraglider, Grapple)
-- [ ] **Milestone 3:** Snappy Reactive Combat (3-Hit Combo, Directional Parry + Slow-Mo Counter, Lock-On, 2 Enemy Archetypes)
-- [ ] **Milestone 4:** Modernizations (Fast-Travel Warp Melody, Sonar Salvage Crane, Pirate Watchtowers & Sea-Serpent Mini-Boss)
-- [ ] **Milestone 5:** Vertical Slice Polish (Mini-Dungeon, Multi-Phase Boss, Full Procedural Audio & Shell)
+- [x] **Milestone 2:** Seamless Island Traversal (7 Named Procedural Islands, Disembark/Board, Roll, Paraglider + Updrafts, Grappling Hook)
+- [x] **Milestone 3:** Snappy Reactive Combat (3-Hit Combo, Directional Parry + Slow-Mo Counter, Lock-On, Shell Chargers & Rune Turrets)
+- [x] **Milestone 4:** Great Sea Modernizations (2D Sea Chart & Fast-Travel Warp Melody, Sonar Salvage x12, 3 Pirate Watchtowers, Giant Sea-Serpent Boss)
+- [x] **Milestone 5:** Great Sea Polish & Citadel Boss (Tempest Construct Multi-Phase Boss, Harbor Upgrade Shop, Day/Sunset/Starlight Cycle, Soaring Seagulls, Live Title Screen, Save/Continue)

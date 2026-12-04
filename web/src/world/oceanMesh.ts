@@ -187,8 +187,11 @@ export class InfiniteOceanMesh {
     this.mesh.frustumCulled = false;
   }
 
-  update(time: number, followPos: THREE.Vector3): void {
+  update(time: number, followPos: THREE.Vector3, sunDir?: THREE.Vector3, sunColor?: THREE.Color, fogColor?: THREE.Color): void {
     this.material.uniforms.uTime.value = time;
+    if (sunDir) this.material.uniforms.uSunDir.value.copy(sunDir);
+    if (sunColor) this.material.uniforms.uSpecColor.value.copy(sunColor);
+    if (fogColor) this.material.uniforms.uFogColor.value.copy(fogColor);
     this.mesh.position.set(
       Math.round(followPos.x / this.snapStep) * this.snapStep,
       0,

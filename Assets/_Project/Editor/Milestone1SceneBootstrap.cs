@@ -45,6 +45,35 @@ namespace WindWake.Editor
             Debug.Log($"[WindWake] Milestone 1 scene created at '{ScenePath}'. Press Play to sail!");
         }
 
+        [MenuItem("WindWake/Setup Full Great Sea Adventure (7 Islands + Bosses)", priority = 11)]
+        public static void SetupFullGreatSeaScene()
+        {
+            EnsureDirectory(ConfigFolder);
+            EnsureDirectory(Path.GetDirectoryName(ScenePath));
+
+            OceanConfig oceanConfig = LoadOrCreateAsset<OceanConfig>($"{ConfigFolder}/DefaultOceanConfig.asset");
+            BoatConfig boatConfig = LoadOrCreateAsset<BoatConfig>($"{ConfigFolder}/DefaultBoatConfig.asset");
+
+            Scene scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
+
+            GameObject bootstrapGo = new GameObject("WindWake_GreatSeaAdventure");
+            Milestone1Bootstrap baseBootstrap = bootstrapGo.AddComponent<Milestone1Bootstrap>();
+            bootstrapGo.AddComponent<GreatSeaAdventureBootstrap>();
+
+            SerializedObject so = new SerializedObject(baseBootstrap);
+            so.FindProperty("oceanConfig").objectReferenceValue = oceanConfig;
+            so.FindProperty("boatConfig").objectReferenceValue = boatConfig;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            string fullScenePath = "Assets/_Project/Scenes/GreatSea.unity";
+            EditorSceneManager.MarkSceneDirty(scene);
+            EditorSceneManager.SaveScene(scene, fullScenePath);
+            AssetDatabase.SaveAssets();
+
+            Selection.activeGameObject = bootstrapGo;
+            Debug.Log($"[WindWake] Full 7-Island Great Sea Adventure scene created at '{fullScenePath}'. Press Play!");
+        }
+
         private static T LoadOrCreateAsset<T>(string assetPath) where T : ScriptableObject
         {
             T existing = AssetDatabase.LoadAssetAtPath<T>(assetPath);

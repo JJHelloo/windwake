@@ -1,0 +1,18 @@
+{
+    "name": "WindWake.Player",
+    "rootNamespace": "WindWake.Player",
+    "references": [
+        "WindWake.Core",
+        "WindWake.World",
+        "Unity.InputSystem"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

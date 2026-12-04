@@ -5,6 +5,7 @@
         "WindWake.Core",
         "WindWake.World",
         "WindWake.Sailing",
+        "WindWake.Player",
         "WindWake.UI"
     ],
     "includePlatforms": [],

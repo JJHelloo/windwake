@@ -1,0 +1,572 @@
+import * as THREE from 'three';
+import type { ProceduralSeaAudio } from '../core/audio';
+import type { GameInputState } from '../core/input';
+import { PALETTE } from '../core/palette';
+import type { WindSystem } from '../sailing/windSystem';
+import type { GrappleAnchor, IslandWorld } from '../world/islands';
+import type { OceanWaveSampler } from '../world/oceanSampler';
+import type { HeroRig } from './playerMesh';
+
+export interface CombatTarget {
+  id: string;
+  position: THREE.Vector3;
+  alive: boolean;
+  staggered: boolean;
+}
+
+export interface SwordStrikeEvent {
+  origin: THREE.Vector3;
+  forward: THREE.Vector3;
+  range: number;
+  damage: number;
+  knockback: number;
+  isFinisher: boolean;
+  isCounter: boolean;
+}
+
+export interface HeroCallbacks {
+  onSwordStrike: (strike: SwordStrikeEvent) => void;
+  onCameraShake: (amount: number) => void;
+  onHitStop: (seconds: number) => void;
+  onSlowMo: (seconds: number, scale: number) => void;
+  onToast: (msg: string, dur?: number) => void;
+  onPlayerDefeated: () => void;
+}
+
+/**
+ * Responsive third-person action-adventure Hero controller:
+ * - Snappy camera-relative movement, coyote jump, swimming
+ * - Dodge Roll (i-frames)
+ * - Paraglider (tailwind boost + turquoise Wind Updraft lift)
+ * - Grappling Hook (zips cleanly to golden Grapple Anchor Rings)
+ * - 3-Hit Sword Combo with forward lunge & sweeping cel-shaded slash arc
+ * - Directional Parry (0.24s window -> Hit-Stop + 0.50s Slow-Mo Counter-Slash window)
+ * - Lock-On targeting camera support
+ */
+export class PlayerController {
+  public readonly position = new THREE.Vector3();
+  public readonly velocity = new THREE.Vector3();
+  public yawRad = 0;
+
+  public maxHearts = 5;
+  public hearts = 5;
+  public stamina = 1.0;
+  public swordDamageMultiplier = 1.0;
+
+  public isActive = false;
+  public isGrounded = false;
+  public isGliding = false;
+  public isSwimming = false;
+  public isGrappling = false;
+
+  // Dodge / Parry / Combat states
+  private dodgeTimer = 0;
+  private dodgeCooldown = 0;
+  private parryTimer = 0;
+  private parryCooldown = 0;
+  private counterWindowTimer = 0;
+  private invulnTimer = 0;
+
+  private attackTimer = 0;
+  private comboStep = 0;
+  private comboResetTimer = 0;
+  private slashVisTimer = 0;
+  private coyoteTimer = 0;
+
+  private grappleTarget: THREE.Vector3 | null = null;
+  public highlightedGrapple: GrappleAnchor | null = null;
+  public lockedTarget: CombatTarget | null = null;
+
+  private walkPhase = 0;
+  private readonly tmpForward = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpMove = new THREE.Vector3();
+
+  // Camera state while on foot
+  public camYawRad = 0;
+  public camPitchDeg = 18;
+  private camSmoothedPos = new THREE.Vector3();
+  private camLookTarget = new THREE.Vector3();
+  private camShakeTrauma = 0;
+
+  constructor(
+    public readonly rig: HeroRig,
+    private readonly audio: ProceduralSeaAudio,
+    private readonly callbacks: HeroCallbacks,
+  ) {
+    this.rig.root.visible = false;
+  }
+
+  get isParryActive(): boolean {
+    return this.parryTimer > 0;
+  }
+
+  get isCounterReady(): boolean {
+    return this.counterWindowTimer > 0;
+  }
+
+  get isInvulnerable(): boolean {
+    return this.invulnTimer > 0 || this.dodgeTimer > 0.1;
+  }
+
+  get forward(): THREE.Vector3 {
+    this.tmpForward.set(Math.sin(this.yawRad), 0, Math.cos(this.yawRad));
+    return this.tmpForward;
+  }
+
+  spawnOnFoot(pos: THREE.Vector3, facingYawRad: number): void {
+    this.isActive = true;
+    this.position.copy(pos);
+    this.velocity.set(0, 4.5, 0);
+    this.yawRad = facingYawRad;
+    this.camYawRad = facingYawRad;
+    this.camPitchDeg = 18;
+    this.isGliding = false;
+    this.isGrappling = false;
+    this.grappleTarget = null;
+    this.lockedTarget = null;
+    this.dodgeTimer = 0;
+    this.parryTimer = 0;
+    this.attackTimer = 0;
+    this.counterWindowTimer = 0;
+    this.stamina = 1;
+    this.rig.root.visible = true;
+    this.rig.root.position.copy(pos);
+    this.camSmoothedPos.set(pos.x - Math.sin(facingYawRad) * 8, pos.y + 4, pos.z - Math.cos(facingYawRad) * 8);
+  }
+
+  despawnToBoat(): void {
+    this.isActive = false;
+    this.isGliding = false;
+    this.isGrappling = false;
+    this.grappleTarget = null;
+    this.lockedTarget = null;
+    this.rig.root.visible = false;
+    this.rig.grappleLine.visible = false;
+  }
+
+  addCameraShake(amount: number): void {
+    this.camShakeTrauma = Math.min(1, this.camShakeTrauma + amount);
+  }
+
+  healFull(): void {
+    this.hearts = this.maxHearts;
+  }
+
+  /**
+   * Called by enemies/projectiles when hitting the hero.
+   * Returns 'parried' | 'dodged' | 'hit'.
+   */
+  receiveIncomingAttack(attackerPos: THREE.Vector3, damageHearts = 1): 'parried' | 'dodged' | 'hit' {
+    if (!this.isActive) return 'dodged';
+
+    if (this.isParryActive) {
+      this.parryTimer = 0;
+      this.counterWindowTimer = 0.65;
+      this.invulnTimer = 0.45;
+      this.audio.playParryClang();
+      this.callbacks.onHitStop(0.09);
+      this.callbacks.onSlowMo(0.48, 0.26);
+      this.callbacks.onCameraShake(0.55);
+      this.callbacks.onToast('PARRY! PRESS ATTACK TO COUNTER!', 1.2);
+      // Snap hero to face attacker
+      this.yawRad = Math.atan2(attackerPos.x - this.position.x, attackerPos.z - this.position.z);
+      return 'parried';
+    }
+
+    if (this.isInvulnerable) {
+      return 'dodged';
+    }
+
+    this.hearts = Math.max(0, this.hearts - damageHearts);
+    this.invulnTimer = 0.95;
+    this.audio.playPlayerHurt();
+    this.callbacks.onCameraShake(0.5);
+    this.callbacks.onHitStop(0.05);
+
+    const knockX = this.position.x - attackerPos.x;
+    const knockZ = this.position.z - attackerPos.z;
+    const len = Math.hypot(knockX, knockZ) || 1;
+    this.velocity.x = (knockX / len) * 9.5;
+    this.velocity.z = (knockZ / len) * 9.5;
+    this.velocity.y = 4.2;
+
+    if (this.hearts <= 0) {
+      this.callbacks.onPlayerDefeated();
+    }
+    return 'hit';
+  }
+
+  update(
+    input: GameInputState,
+    world: IslandWorld,
+    ocean: OceanWaveSampler,
+    wind: WindSystem,
+    enemies: CombatTarget[],
+    dt: number,
+    time: number,
+  ): void {
+    if (!this.isActive) return;
+
+    // Timers
+    if (this.dodgeTimer > 0) this.dodgeTimer = Math.max(0, this.dodgeTimer - dt);
+    if (this.dodgeCooldown > 0) this.dodgeCooldown = Math.max(0, this.dodgeCooldown - dt);
+    if (this.parryTimer > 0) this.parryTimer = Math.max(0, this.parryTimer - dt);
+    if (this.parryCooldown > 0) this.parryCooldown = Math.max(0, this.parryCooldown - dt);
+    if (this.counterWindowTimer > 0) this.counterWindowTimer = Math.max(0, this.counterWindowTimer - dt);
+    if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    if (this.attackTimer > 0) this.attackTimer = Math.max(0, this.attackTimer - dt);
+    if (this.comboResetTimer > 0) {
+      this.comboResetTimer = Math.max(0, this.comboResetTimer - dt);
+      if (this.comboResetTimer === 0) this.comboStep = 0;
+    }
+    if (this.slashVisTimer > 0) this.slashVisTimer = Math.max(0, this.slashVisTimer - dt);
+
+    // Camera orbit input
+    if (input.orbitActive) {
+      this.camYawRad -= THREE.MathUtils.degToRad(input.orbitDeltaX);
+      this.camPitchDeg = THREE.MathUtils.clamp(this.camPitchDeg + input.orbitDeltaY, 6, 48);
+    }
+
+    // Lock-On toggle
+    if (this.lockedTarget && (!this.lockedTarget.alive || this.position.distanceTo(this.lockedTarget.position) > 28)) {
+      this.lockedTarget = null;
+    }
+    if (input.lockOnPressed) {
+      if (this.lockedTarget) {
+        this.lockedTarget = null;
+      } else {
+        let best: CombatTarget | null = null;
+        let bestDist = 24;
+        for (const e of enemies) {
+          if (!e.alive) continue;
+          const d = this.position.distanceTo(e.position);
+          if (d < bestDist) {
+            bestDist = d;
+            best = e;
+          }
+        }
+        this.lockedTarget = best;
+        if (best) this.callbacks.onToast('LOCKED ON', 0.75);
+      }
+    }
+
+    // Highlight nearest Grapple Anchor Ring
+    this.highlightedGrapple = world.findNearestGrappleAnchor(this.position, 30);
+
+    // Trigger Grappling Hook (G)
+    if (input.grapplePressed && this.highlightedGrapple && !this.isGrappling) {
+      this.isGrappling = true;
+      this.isGliding = false;
+      this.grappleTarget = this.highlightedGrapple.position.clone();
+      this.audio.playGrappleZip();
+      this.callbacks.onToast('GRAPPLE!', 0.65);
+    }
+
+    // Grappling zip state
+    if (this.isGrappling && this.grappleTarget) {
+      const toTarget = this.grappleTarget.clone().sub(this.position);
+      const dist = toTarget.length();
+      if (dist < 1.8) {
+        this.isGrappling = false;
+        this.grappleTarget = null;
+        this.velocity.set(Math.sin(this.yawRad) * 5.5, 8.2, Math.cos(this.yawRad) * 5.5);
+        this.rig.grappleLine.visible = false;
+      } else {
+        toTarget.normalize();
+        const zipSpeed = 30;
+        this.position.addScaledVector(toTarget, Math.min(dist, zipSpeed * dt));
+        this.yawRad = Math.atan2(toTarget.x, toTarget.z);
+        this.rig.grappleLine.visible = true;
+        this.rig.grappleLinePositions[0] = this.position.x;
+        this.rig.grappleLinePositions[1] = this.position.y + 1.1;
+        this.rig.grappleLinePositions[2] = this.position.z;
+        this.rig.grappleLinePositions[3] = this.grappleTarget.x;
+        this.rig.grappleLinePositions[4] = this.grappleTarget.y;
+        this.rig.grappleLinePositions[5] = this.grappleTarget.z;
+        this.rig.grappleLine.geometry.attributes.position.needsUpdate = true;
+      }
+      this.syncRig(time, dt);
+      return;
+    }
+    this.rig.grappleLine.visible = false;
+
+    // Camera-relative movement direction
+    const camFwdX = Math.sin(this.camYawRad);
+    const camFwdZ = Math.cos(this.camYawRad);
+    this.tmpRight.set(-camFwdZ, 0, camFwdX);
+    this.tmpMove.set(
+      camFwdX * input.moveY + this.tmpRight.x * input.moveX,
+      0,
+      camFwdZ * input.moveY + this.tmpRight.z * input.moveX,
+    );
+    const hasMoveInput = this.tmpMove.lengthSq() > 0.01;
+    if (hasMoveInput) this.tmpMove.normalize();
+
+    // Directional Parry (RMB / K)
+    if (input.parryPressed && this.parryCooldown <= 0 && !this.isGliding && !this.isSwimming) {
+      this.parryTimer = 0.25;
+      this.parryCooldown = 0.45;
+      this.attackTimer = 0;
+      if (this.lockedTarget) {
+        this.yawRad = Math.atan2(this.lockedTarget.position.x - this.position.x, this.lockedTarget.position.z - this.position.z);
+      }
+    }
+
+    // 3-Hit Sword Combo / Slow-Mo Counter-Slash (LMB / J)
+    if (input.attackPressed && this.attackTimer <= 0 && !this.isGliding && !this.isSwimming) {
+      this.performSwordAttack();
+    }
+
+    // Dodge Roll (Shift)
+    if (input.dodgePressed && this.dodgeCooldown <= 0 && this.isGrounded && !this.isSwimming) {
+      this.dodgeTimer = 0.34;
+      this.dodgeCooldown = 0.52;
+      this.attackTimer = 0;
+      this.isGliding = false;
+      if (hasMoveInput) {
+        this.yawRad = Math.atan2(this.tmpMove.x, this.tmpMove.z);
+      }
+      const dir = this.forward;
+      this.velocity.x = dir.x * 14.5;
+      this.velocity.z = dir.z * 14.5;
+    }
+
+    // Ground & Ocean height queries
+    const ground = world.sampleGround(this.position.x, this.position.z);
+    const waveY = ocean.sample(this.position.x, this.position.z).height;
+    const isOverWater = !ground.onLand && this.position.y <= waveY + 0.65;
+    this.isSwimming = isOverWater;
+
+    // Jump & Paraglider
+    if (this.isGrounded || this.isSwimming) {
+      this.coyoteTimer = 0.14;
+      this.isGliding = false;
+      this.stamina = Math.min(1, this.stamina + dt * 0.42);
+    } else {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
+
+    if (input.jumpPressed && this.coyoteTimer > 0 && this.dodgeTimer <= 0) {
+      this.velocity.y = this.isSwimming ? 8.2 : 10.2;
+      this.isGrounded = false;
+      this.coyoteTimer = 0;
+      this.audio.playWaveHop();
+    } else if (!this.isGrounded && !this.isSwimming && input.jumpHeld && this.velocity.y < 1.2 && this.stamina > 0.05) {
+      this.isGliding = true;
+    } else if (!input.jumpHeld || this.stamina <= 0.02) {
+      this.isGliding = false;
+    }
+
+    // Horizontal locomotion
+    if (this.dodgeTimer > 0) {
+      this.velocity.x *= 1 - 1.8 * dt;
+      this.velocity.z *= 1 - 1.8 * dt;
+    } else if (this.attackTimer > 0.08) {
+      this.velocity.x *= 1 - 7.0 * dt;
+      this.velocity.z *= 1 - 7.0 * dt;
+    } else {
+      const targetSpeed = this.isGliding ? 11.2 : this.isSwimming ? 6.2 : 9.4;
+      const accel = this.isGrounded ? 46 : this.isGliding ? 14 : 20;
+      let tx = hasMoveInput ? this.tmpMove.x * targetSpeed : 0;
+      let tz = hasMoveInput ? this.tmpMove.z * targetSpeed : 0;
+
+      if (this.isGliding) {
+        // Tailwind speed boost while paragliding!
+        tx += wind.direction.x * 3.8;
+        tz += wind.direction.z * 3.8;
+        this.stamina = Math.max(0, this.stamina - dt * 0.11);
+      }
+
+      this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, tx, Math.min(1, dt * accel * 0.25));
+      this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, tz, Math.min(1, dt * accel * 0.25));
+
+      if (this.lockedTarget && !this.isGliding) {
+        const targetYaw = Math.atan2(this.lockedTarget.position.x - this.position.x, this.lockedTarget.position.z - this.position.z);
+        this.yawRad = lerpAngle(this.yawRad, targetYaw, Math.min(1, dt * 14));
+      } else if (hasMoveInput) {
+        const moveYaw = Math.atan2(this.tmpMove.x, this.tmpMove.z);
+        this.yawRad = lerpAngle(this.yawRad, moveYaw, Math.min(1, dt * 13));
+      }
+    }
+
+    // Vertical physics (gravity, gliding, turquoise Wind Updraft lift, swimming)
+    if (this.isSwimming) {
+      const targetSwimY = waveY - 0.35;
+      this.velocity.y = THREE.MathUtils.lerp(this.velocity.y, (targetSwimY - this.position.y) * 8, Math.min(1, dt * 8));
+    } else if (this.isGliding) {
+      const updraft = world.sampleUpdraftLift(this.position);
+      if (updraft > 0) {
+        this.velocity.y = Math.min(10.5, this.velocity.y + updraft * dt);
+        this.stamina = Math.min(1, this.stamina + dt * 0.25); // Updrafts refresh stamina!
+      } else {
+        this.velocity.y = Math.max(-2.5, this.velocity.y - 12 * dt);
+      }
+    } else {
+      this.velocity.y -= 24.5 * dt;
+    }
+
+    // Integrate & resolve terrain landing
+    this.position.addScaledVector(this.velocity, dt);
+    const postGround = world.sampleGround(this.position.x, this.position.z);
+    if (postGround.onLand && this.position.y <= postGround.height) {
+      this.position.y = postGround.height;
+      if (this.velocity.y < 0) this.velocity.y = 0;
+      this.isGrounded = true;
+      this.isGliding = false;
+    } else if (!this.isSwimming) {
+      this.isGrounded = false;
+    }
+
+    this.audio.updateTelemetry(Math.hypot(this.velocity.x, this.velocity.z) / 14, wind.intensityNorm, false, this.isGliding, true);
+    this.syncRig(time, dt);
+  }
+
+  updateCamera(camera: THREE.PerspectiveCamera, time: number, dt: number): void {
+    if (!this.isActive) return;
+
+    if (this.lockedTarget && this.lockedTarget.alive) {
+      const toEnemyYaw = Math.atan2(
+        this.lockedTarget.position.x - this.position.x,
+        this.lockedTarget.position.z - this.position.z,
+      );
+      this.camYawRad = lerpAngle(this.camYawRad, toEnemyYaw, Math.min(1, dt * 6));
+    }
+
+    const dist = this.isGliding ? 11.2 : this.lockedTarget ? 8.8 : 7.8;
+    const pitchRad = THREE.MathUtils.degToRad(this.camPitchDeg);
+    const hDist = Math.cos(pitchRad) * dist;
+    const vDist = Math.sin(pitchRad) * dist;
+
+    let desiredX = this.position.x - Math.sin(this.camYawRad) * hDist;
+    let desiredZ = this.position.z - Math.cos(this.camYawRad) * hDist;
+    let desiredY = this.position.y + 1.8 + vDist;
+
+    this.camSmoothedPos.lerp(new THREE.Vector3(desiredX, desiredY, desiredZ), Math.min(1, dt * 10));
+
+    let shakeX = 0;
+    let shakeY = 0;
+    if (this.camShakeTrauma > 0.001) {
+      const mag = this.camShakeTrauma * this.camShakeTrauma * 0.45;
+      shakeX = Math.sin(time * 43) * mag;
+      shakeY = Math.cos(time * 39) * mag;
+      this.camShakeTrauma = Math.max(0, this.camShakeTrauma - dt * 2.5);
+    }
+
+    const targetFov = this.isGliding ? 68 : this.counterWindowTimer > 0 ? 52 : 60;
+    if (Math.abs(camera.fov - targetFov) > 0.05) {
+      camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 6));
+      camera.updateProjectionMatrix();
+    }
+
+    camera.position.set(this.camSmoothedPos.x + shakeX, this.camSmoothedPos.y + shakeY, this.camSmoothedPos.z);
+
+    if (this.lockedTarget && this.lockedTarget.alive) {
+      this.camLookTarget.lerpVectors(this.position, this.lockedTarget.position, 0.35);
+      this.camLookTarget.y += 1.4;
+    } else {
+      this.camLookTarget.set(this.position.x, this.position.y + 1.65, this.position.z);
+    }
+    camera.lookAt(this.camLookTarget);
+  }
+
+  private performSwordAttack(): void {
+    const isCounter = this.counterWindowTimer > 0;
+    if (isCounter) {
+      this.counterWindowTimer = 0;
+      this.comboStep = 3;
+    } else {
+      this.comboStep = (this.comboStep % 3) + 1;
+    }
+
+    const isFinisher = this.comboStep === 3;
+    this.attackTimer = isFinisher ? 0.34 : 0.23;
+    this.comboResetTimer = 0.72;
+    this.slashVisTimer = 0.18;
+
+    if (this.lockedTarget && this.lockedTarget.alive) {
+      this.yawRad = Math.atan2(this.lockedTarget.position.x - this.position.x, this.lockedTarget.position.z - this.position.z);
+    }
+
+    const fwd = this.forward;
+    const lunge = isCounter ? 12.5 : isFinisher ? 9.5 : 6.2;
+    this.velocity.x = fwd.x * lunge;
+    this.velocity.z = fwd.z * lunge;
+
+    this.rig.slashArcMat.color.copy(isCounter || isFinisher ? PALETTE.surgeGold : PALETTE.runeCyan);
+    this.rig.slashArcMesh.rotation.z = this.comboStep === 2 ? Math.PI : 0;
+    this.rig.slashArcMesh.scale.setScalar(isCounter ? 1.35 : isFinisher ? 1.15 : 0.95);
+
+    this.audio.playSwordSwing(this.comboStep);
+    this.callbacks.onSwordStrike({
+      origin: this.position.clone(),
+      forward: fwd.clone(),
+      range: isCounter ? 4.4 : isFinisher ? 3.8 : 3.3,
+      damage: (isCounter ? 4 : isFinisher ? 2.5 : 1.5) * this.swordDamageMultiplier,
+      knockback: isCounter ? 14 : isFinisher ? 11 : 5.5,
+      isFinisher,
+      isCounter,
+    });
+  }
+
+  private syncRig(time: number, dt: number): void {
+    this.rig.root.position.copy(this.position);
+    this.rig.root.rotation.set(0, this.yawRad, 0);
+
+    const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    if (this.isGrounded && hSpeed > 0.6 && this.dodgeTimer <= 0) {
+      this.walkPhase += dt * hSpeed * 1.45;
+      this.rig.leftLeg.rotation.x = Math.sin(this.walkPhase) * 0.68;
+      this.rig.rightLeg.rotation.x = -Math.sin(this.walkPhase) * 0.68;
+    } else {
+      this.rig.leftLeg.rotation.x = THREE.MathUtils.lerp(this.rig.leftLeg.rotation.x, 0, Math.min(1, dt * 12));
+      this.rig.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rig.rightLeg.rotation.x, 0, Math.min(1, dt * 12));
+    }
+
+    // Dodge roll front tumble
+    if (this.dodgeTimer > 0) {
+      const t = 1 - this.dodgeTimer / 0.34;
+      this.rig.bodyPivot.rotation.x = t * Math.PI * 2;
+      this.rig.bodyPivot.position.y = Math.sin(t * Math.PI) * 0.45;
+    } else {
+      this.rig.bodyPivot.rotation.x = this.isGliding ? 0.28 : 0;
+      this.rig.bodyPivot.position.y = 0;
+    }
+
+    // Sword swing animation
+    if (this.attackTimer > 0) {
+      const swingT = 1 - this.attackTimer / 0.3;
+      this.rig.swordArm.rotation.x = -1.2;
+      this.rig.swordArm.rotation.y = (this.comboStep === 2 ? -1 : 1) * THREE.MathUtils.lerp(-1.4, 1.4, swingT);
+    } else {
+      this.rig.swordArm.rotation.x = this.isGliding ? -2.7 : 0;
+      this.rig.swordArm.rotation.y = 0;
+    }
+
+    // Shield raise & glowing parry ring
+    this.rig.shieldGlow.visible = this.parryTimer > 0;
+    this.rig.shieldArm.rotation.x = this.isGliding ? -2.7 : this.parryTimer > 0 ? -0.9 : 0;
+    this.rig.shieldArm.rotation.y = this.parryTimer > 0 ? 0.75 : 0;
+
+    // Paraglider visibility
+    this.rig.gliderGroup.visible = this.isGliding;
+    if (this.isGliding) {
+      this.rig.gliderGroup.rotation.z = Math.sin(time * 5) * 0.05;
+    }
+
+    // Sword slash arc VFX fade
+    if (this.slashVisTimer > 0) {
+      this.rig.slashArcMat.opacity = (this.slashVisTimer / 0.18) * 0.85;
+    } else {
+      this.rig.slashArcMat.opacity = 0;
+    }
+
+    // Hurt blink feedback
+    this.rig.bodyPivot.visible = this.invulnTimer <= 0 || Math.floor(time * 22) % 2 === 0;
+  }
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  let diff = ((b - a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  return a + diff * t;
+}

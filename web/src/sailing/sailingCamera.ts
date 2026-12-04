@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { SailingInputState } from '../core/input';
+import type { GameInputState } from '../core/input';
 import type { OceanWaveSampler } from '../world/oceanSampler';
 import type { BoatController } from './boatController';
 
@@ -28,7 +28,7 @@ export class SailingCameraRig {
     this.shakeTrauma = Math.min(1, this.shakeTrauma + amount);
   }
 
-  update(boat: BoatController, input: SailingInputState, ocean: OceanWaveSampler, time: number, dt: number): void {
+  update(boat: BoatController, input: GameInputState, ocean: OceanWaveSampler, time: number, dt: number): void {
     if (!this.initialized) {
       this.smoothedPivot.copy(boat.position);
       this.initialized = true;

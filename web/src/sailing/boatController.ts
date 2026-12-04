@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { ProceduralSeaAudio } from '../core/audio';
-import type { SailingInputState } from '../core/input';
+import type { GameInputState } from '../core/input';
 import type { OceanWaveSampler } from '../world/oceanSampler';
 import { BOAT_CONFIG } from './boatConfig';
 import type { ProceduralBoatRig } from './boatMesh';
@@ -26,6 +26,9 @@ export class BoatController {
   private smoothedSailYawDeg = 0;
   private smoothedBillow = 0.72;
   private smoothedBankDeg = 0;
+
+  public isAnchored = false;
+  public speedMultiplier = 1.0;
 
   public surgeCharge = 0.25;
   private surgeTimer = 0;
@@ -85,7 +88,27 @@ export class BoatController {
     return this.hopCooldownTimer <= 0 && this.coyoteWaterTimer > 0;
   }
 
-  handleDiscreteActions(input: SailingInputState): void {
+  setAnchored(anchored: boolean): void {
+    this.isAnchored = anchored;
+    this.rig.heroPivot.visible = !anchored;
+    if (anchored) {
+      this.velocity.x *= 0.1;
+      this.velocity.z *= 0.1;
+      this.surgeTimer = 0;
+    }
+  }
+
+  warpTo(pos: THREE.Vector3, yawRad: number): void {
+    this.position.set(pos.x, this.ocean.sample(pos.x, pos.z).height + 0.5, pos.z);
+    this.velocity.set(0, 0, 0);
+    this.yawRad = yawRad;
+    this.pitchRad = 0;
+    this.rollRad = 0;
+    this.syncRigTransform();
+  }
+
+  handleDiscreteActions(input: GameInputState): void {
+    if (this.isAnchored) return;
     if (input.hopPressed && this.canWaveHop) {
       this.performWaveHop();
     }
@@ -94,7 +117,7 @@ export class BoatController {
     }
   }
 
-  stepPhysics(input: SailingInputState, dt: number): void {
+  stepPhysics(input: GameInputState, dt: number): void {
     if (this.hopCooldownTimer > 0) this.hopCooldownTimer = Math.max(0, this.hopCooldownTimer - dt);
 
     const fwd = this.forward;
@@ -142,6 +165,20 @@ export class BoatController {
 
     // 2. Wind evaluation & Crosswind Surge timer
     this.lastWindEval = this.wind.evaluateBoatHeading(fwd);
+    if (this.isAnchored) {
+      this.velocity.x *= 1 - Math.min(1, dt * 4.5);
+      this.velocity.z *= 1 - Math.min(1, dt * 4.5);
+      this.position.addScaledVector(this.velocity, dt);
+      this.horizontalSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+      const wavePitch = Math.atan2(sternSample.height - bowSample.height, 4.5);
+      const waveRoll = Math.atan2(portSample.height - stbdSample.height, 2.1);
+      this.pitchRad = THREE.MathUtils.lerp(this.pitchRad, wavePitch, Math.min(1, dt * 5));
+      this.rollRad = THREE.MathUtils.lerp(this.rollRad, waveRoll, Math.min(1, dt * 5));
+      this.syncRigTransform();
+      return;
+    }
+
+    const upgradeBoost = this.speedMultiplier;
     if (this.surgeTimer > 0) {
       this.surgeTimer = Math.max(0, this.surgeTimer - dt);
       this.surgeCharge = Math.max(0, Math.min(1, this.surgeTimer / BOAT_CONFIG.surgeDurationSec));
@@ -153,7 +190,7 @@ export class BoatController {
           this.audio.playCrosswindChime();
           this.events.onCrosswindEntered?.();
         }
-        this.surgeCharge = Math.min(1, this.surgeCharge + BOAT_CONFIG.surgeChargeRate * dt);
+        this.surgeCharge = Math.min(1, this.surgeCharge + BOAT_CONFIG.surgeChargeRate * upgradeBoost * dt);
       } else {
         this.surgeCharge = Math.max(0, this.surgeCharge - BOAT_CONFIG.surgePassiveDecay * dt);
       }
@@ -177,9 +214,9 @@ export class BoatController {
       const trimFactor = input.throttle >= -0.05
         ? THREE.MathUtils.lerp(0.78, 1.10, Math.max(0, input.throttle))
         : 0;
-      let topSpeed = this.isSurging
+      let topSpeed = (this.isSurging
         ? BOAT_CONFIG.surgeTopSpeed
-        : BOAT_CONFIG.baseTopSpeed * Math.max(0.34, this.lastWindEval.efficiency);
+        : BOAT_CONFIG.baseTopSpeed * Math.max(0.34, this.lastWindEval.efficiency)) * upgradeBoost;
       topSpeed *= THREE.MathUtils.lerp(0.88, 1.14, this.wind.intensityNorm);
 
       let fwdAccel = 0;
@@ -230,9 +267,10 @@ export class BoatController {
     this.syncRigTransform();
   }
 
-  updateVisuals(input: SailingInputState, time: number, dt: number): void {
+  updateVisuals(input: GameInputState, time: number, dt: number): void {
+    const steer = this.isAnchored ? 0 : input.steer;
     // Articulated rudder
-    const targetRudder = input.steer * 36;
+    const targetRudder = steer * 36;
     this.smoothedRudderDeg = THREE.MathUtils.lerp(this.smoothedRudderDeg, targetRudder, Math.min(1, dt * 11));
     this.rig.rudderPivot.rotation.y = THREE.MathUtils.degToRad(this.smoothedRudderDeg);
 
@@ -247,10 +285,10 @@ export class BoatController {
     this.rig.pennantPivot.rotation.y = localPennantYaw;
 
     // Helmsman subtly leans into turns
-    this.rig.heroPivot.rotation.z = THREE.MathUtils.degToRad(-input.steer * 10);
+    this.rig.heroPivot.rotation.z = THREE.MathUtils.degToRad(-steer * 10);
 
     // Drive SailCloth shader uniforms
-    const inIrons = this.lastWindEval.pointOfSail === 'InIrons';
+    const inIrons = this.lastWindEval.pointOfSail === 'InIrons' || this.isAnchored;
     const targetBillow = inIrons
       ? 0.08
       : THREE.MathUtils.lerp(0.34, 1.08, this.lastWindEval.efficiency) * (this.isSurging ? 1.25 : 1.0);
@@ -268,7 +306,9 @@ export class BoatController {
         : this.surgeCharge * 0.22;
 
     this.wake.update(this.position, this.forward, this.speedNormalized, this.isSurging, this.isInWater, this.ocean, dt);
-    this.audio.updateTelemetry(this.speedNormalized, this.wind.intensityNorm, this.isSurging, !this.isInWater);
+    if (!this.isAnchored) {
+      this.audio.updateTelemetry(this.speedNormalized, this.wind.intensityNorm, this.isSurging, !this.isInWater, false);
+    }
   }
 
   private performWaveHop(): void {

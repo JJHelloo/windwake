@@ -1,6 +1,6 @@
 /**
- * Zero-asset procedural Web Audio synthesizer for ocean waves, wind gusts,
- * sail chimes, wave hops, splashes, and Crosswind Surge bursts.
+ * Zero-asset Web Audio procedural synthesizer for sailing, combat, grapple,
+ * parry chime, sonar ping, cannon blast, and beacon/warp melodies.
  */
 export class ProceduralSeaAudio {
   private ctx: AudioContext | null = null;
@@ -13,12 +13,9 @@ export class ProceduralSeaAudio {
 
   unlock(): void {
     if (this.unlocked) {
-      if (this.ctx?.state === 'suspended') {
-        void this.ctx.resume();
-      }
+      if (this.ctx?.state === 'suspended') void this.ctx.resume();
       return;
     }
-
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
@@ -26,7 +23,6 @@ export class ProceduralSeaAudio {
       this.ctx = new AudioCtx();
       this.unlocked = true;
 
-      // Looping pink-ish noise buffer
       const length = this.ctx.sampleRate * 3;
       const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
       const data = buffer.getChannelData(0);
@@ -39,7 +35,6 @@ export class ProceduralSeaAudio {
         data[i] = Math.max(-0.95, Math.min(0.95, (b0 + b1 + b2 + white * 0.015) * 1.4));
       }
 
-      // Ocean hull-wash loop
       const oceanSrc = this.ctx.createBufferSource();
       oceanSrc.buffer = buffer;
       oceanSrc.loop = true;
@@ -47,11 +42,10 @@ export class ProceduralSeaAudio {
       this.oceanFilter.type = 'lowpass';
       this.oceanFilter.frequency.value = 340;
       this.oceanGain = this.ctx.createGain();
-      this.oceanGain.gain.value = 0.08;
+      this.oceanGain.gain.value = 0.06;
       oceanSrc.connect(this.oceanFilter).connect(this.oceanGain).connect(this.ctx.destination);
       oceanSrc.start();
 
-      // Wind whistle loop
       const windSrc = this.ctx.createBufferSource();
       windSrc.buffer = buffer;
       windSrc.loop = true;
@@ -60,11 +54,11 @@ export class ProceduralSeaAudio {
       this.windFilter.frequency.value = 520;
       this.windFilter.Q.value = 2.4;
       this.windGain = this.ctx.createGain();
-      this.windGain.gain.value = 0.04;
+      this.windGain.gain.value = 0.03;
       windSrc.connect(this.windFilter).connect(this.windGain).connect(this.ctx.destination);
       windSrc.start();
     } catch {
-      // Ignore if browser blocks audio before interaction
+      // Blocked until gesture
     }
   }
 
@@ -80,16 +74,14 @@ export class ProceduralSeaAudio {
     return this.muted;
   }
 
-  updateTelemetry(speedNorm: number, windIntensity: number, isSurging: boolean, isAirborne: boolean): void {
-    if (!this.ctx || !this.oceanGain || !this.oceanFilter || !this.windGain || !this.windFilter) return;
-    if (this.muted) return;
+  updateTelemetry(speedNorm: number, windIntensity: number, isSurging: boolean, isAirborne: boolean, onFoot = false): void {
+    if (!this.ctx || !this.oceanGain || !this.oceanFilter || !this.windGain || !this.windFilter || this.muted) return;
 
     const now = this.ctx.currentTime;
-    const oceanVol = isAirborne ? 0.025 : 0.07 + speedNorm * 0.14;
-    const oceanFreq = 260 + speedNorm * 580 + (isSurging ? 220 : 0);
-
-    const windVol = 0.03 + (windIntensity * 0.4 + speedNorm * 0.6) * 0.09 + (isSurging ? 0.06 : 0);
-    const windFreq = 420 + speedNorm * 560 + (isSurging ? 280 : 0);
+    const oceanVol = onFoot ? 0.035 : isAirborne ? 0.025 : 0.07 + speedNorm * 0.13;
+    const oceanFreq = onFoot ? 260 : 260 + speedNorm * 560 + (isSurging ? 200 : 0);
+    const windVol = onFoot ? 0.03 + (isAirborne ? 0.06 : 0) : 0.03 + (windIntensity * 0.4 + speedNorm * 0.6) * 0.09 + (isSurging ? 0.06 : 0);
+    const windFreq = onFoot ? (isAirborne ? 760 : 420) : 420 + speedNorm * 540 + (isSurging ? 280 : 0);
 
     this.oceanGain.gain.setTargetAtTime(oceanVol, now, 0.08);
     this.oceanFilter.frequency.setTargetAtTime(oceanFreq, now, 0.08);
@@ -97,79 +89,71 @@ export class ProceduralSeaAudio {
     this.windFilter.frequency.setTargetAtTime(windFreq, now, 0.08);
   }
 
-  playWaveHop(): void {
+  private playTone(freqStart: number, freqEnd: number, dur: number, vol: number, type: OscillatorType = 'triangle', delay = 0): void {
     if (!this.ctx || this.muted) return;
-    const now = this.ctx.currentTime;
+    const t = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(210, now);
-    osc.frequency.exponentialRampToValueAtTime(560, now + 0.19);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.16, now + 0.025);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.type = type;
+    osc.frequency.setValueAtTime(freqStart, t);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, freqEnd), t + dur);
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(vol, t + Math.min(0.02, dur * 0.25));
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
     osc.connect(gain).connect(this.ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.24);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
   }
 
-  playSplash(intensity = 0.8): void {
+  private playNoise(dur: number, freqStart: number, freqEnd: number, vol: number): void {
     if (!this.ctx || this.muted) return;
     const now = this.ctx.currentTime;
-    const len = Math.floor(this.ctx.sampleRate * 0.34);
+    const len = Math.max(256, Math.floor(this.ctx.sampleRate * dur));
     const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
     const data = buf.getChannelData(0);
     for (let i = 0; i < len; i++) {
-      const t = i / len;
-      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 2.2);
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 1.9);
     }
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(950, now);
-    filter.frequency.exponentialRampToValueAtTime(220, now + 0.32);
+    filter.frequency.setValueAtTime(freqStart, now);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(80, freqEnd), now + dur);
     const gain = this.ctx.createGain();
-    gain.gain.value = 0.24 * Math.max(0.3, Math.min(1, intensity));
+    gain.gain.value = vol;
     src.connect(filter).connect(gain).connect(this.ctx.destination);
     src.start(now);
   }
 
-  playSurgeActivate(): void {
-    if (!this.ctx || this.muted) return;
-    const notes = [392.0, 493.88, 587.33, 783.99];
-    const now = this.ctx.currentTime;
-    notes.forEach((freq, i) => {
-      if (!this.ctx) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + i * 0.035);
-      gain.gain.setValueAtTime(0.001, now + i * 0.035);
-      gain.gain.linearRampToValueAtTime(0.085, now + i * 0.035 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.035 + 0.55);
-      osc.connect(gain).connect(this.ctx.destination);
-      osc.start(now + i * 0.035);
-      osc.stop(now + i * 0.035 + 0.58);
-    });
+  playWaveHop(): void { this.playTone(210, 560, 0.21, 0.15, 'triangle'); }
+  playSplash(intensity = 0.8): void { this.playNoise(0.32, 950, 220, 0.22 * Math.max(0.3, Math.min(1, intensity))); }
+  playSurgeActivate(): void { [392, 493.88, 587.33, 783.99].forEach((f, i) => this.playTone(f, f * 1.03, 0.48, 0.08, 'sine', i * 0.035)); }
+  playCrosswindChime(): void { [587.33, 880].forEach((f, i) => this.playTone(f, f, 0.26, 0.05, 'sine', i * 0.055)); }
+  playSwordSwing(step: number): void {
+    const pitch = 320 + step * 75;
+    this.playNoise(0.13, pitch * 3, 240, 0.14);
+    this.playTone(pitch, pitch * 0.45, 0.11, 0.07, 'sawtooth');
   }
-
-  playCrosswindChime(): void {
-    if (!this.ctx || this.muted) return;
-    const notes = [587.33, 880.0];
-    const now = this.ctx.currentTime;
-    notes.forEach((freq, i) => {
-      if (!this.ctx) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + i * 0.055);
-      gain.gain.setValueAtTime(0.001, now + i * 0.055);
-      gain.gain.linearRampToValueAtTime(0.055, now + i * 0.055 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.055 + 0.28);
-      osc.connect(gain).connect(this.ctx.destination);
-      osc.start(now + i * 0.055);
-      osc.stop(now + i * 0.055 + 0.3);
-    });
+  playHitImpact(heavy = false): void {
+    this.playNoise(heavy ? 0.2 : 0.12, heavy ? 700 : 1100, 120, heavy ? 0.26 : 0.18);
+    this.playTone(heavy ? 140 : 210, 55, heavy ? 0.18 : 0.11, 0.18, 'square');
   }
+  playParryClang(): void {
+    [1046.5, 1318.5, 1568].forEach((f, i) => this.playTone(f, f * 0.98, 0.42, 0.11, 'triangle', i * 0.015));
+    this.playNoise(0.12, 3200, 900, 0.14);
+  }
+  playGrappleZip(): void { this.playTone(300, 920, 0.28, 0.11, 'sawtooth'); }
+  playCannonFire(): void {
+    this.playNoise(0.36, 480, 90, 0.30);
+    this.playTone(135, 38, 0.32, 0.24, 'triangle');
+  }
+  playSonarPing(): void { this.playTone(987.77, 987.77, 0.72, 0.12, 'sine'); this.playTone(1479.98, 1479.98, 0.55, 0.06, 'sine', 0.08); }
+  playWarpMelody(): void {
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => this.playTone(f, f, 0.42, 0.10, 'triangle', i * 0.09));
+  }
+  playTreasureFanfare(): void {
+    [587.33, 739.99, 880, 1174.66].forEach((f, i) => this.playTone(f, f, 0.45, 0.11, 'triangle', i * 0.07));
+  }
+  playPlayerHurt(): void { this.playTone(180, 75, 0.22, 0.20, 'sawtooth'); }
 }
