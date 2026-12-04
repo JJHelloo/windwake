@@ -59,6 +59,8 @@ namespace WindWake.Editor
             GameObject bootstrapGo = new GameObject("WindWake_GreatSeaAdventure");
             Milestone1Bootstrap baseBootstrap = bootstrapGo.AddComponent<Milestone1Bootstrap>();
             bootstrapGo.AddComponent<GreatSeaAdventureBootstrap>();
+            GreatSeaModelLibrary modelLib = bootstrapGo.AddComponent<GreatSeaModelLibrary>();
+            BindImportedModels(modelLib);
 
             SerializedObject so = new SerializedObject(baseBootstrap);
             so.FindProperty("oceanConfig").objectReferenceValue = oceanConfig;
@@ -72,6 +74,26 @@ namespace WindWake.Editor
 
             Selection.activeGameObject = bootstrapGo;
             Debug.Log($"[WindWake] Full 7-Island Great Sea Adventure scene created at '{fullScenePath}'. Press Play!");
+        }
+
+        private static void BindImportedModels(GreatSeaModelLibrary lib)
+        {
+            const string m = "Assets/_Project/Models";
+            lib.SailCrestTexture = AssetDatabase.LoadAssetAtPath<Texture2D>($"{m}/sail-crest.jpg");
+            lib.HeroPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/hero.glb");
+            lib.ElderPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/elder.glb");
+            lib.EnemyChargerPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/enemy_charger.glb");
+            lib.EnemyMagePrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/enemy_mage.glb");
+            lib.BossKnightPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/boss_knight.glb");
+            lib.ChestGoldPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/chest_gold.glb");
+            lib.ArchPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/arch.glb");
+            lib.PillarPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/pillar.glb");
+            lib.TorchPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/torch.glb");
+            lib.CottageRedPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/medieval/home_red.gltf");
+            lib.CottageBluePrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/medieval/home_blue.gltf");
+            lib.MarketStallPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/medieval/market.gltf");
+            lib.LighthouseTowerPrefab = AssetDatabase.LoadAssetAtPath<GameObject>($"{m}/medieval/tower.gltf");
+            EditorUtility.SetDirty(lib);
         }
 
         private static T LoadOrCreateAsset<T>(string assetPath) where T : ScriptableObject

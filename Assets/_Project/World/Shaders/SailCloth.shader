@@ -2,6 +2,7 @@ Shader "WindWake/SailCloth"
 {
     Properties
     {
+        _MainTex ("Sail Crest Texture", 2D) = "white" {}
         _BaseColor ("Base Color", Color) = (1, 1, 1, 1)
         _ShadowColor ("Shadow Tint", Color) = (0.20, 0.32, 0.54, 1)
         _SurgeGlowColor ("Surge Glow Color", Color) = (1.0, 0.82, 0.28, 1)
@@ -36,7 +37,11 @@ Shader "WindWake/SailCloth"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 
+            TEXTURE2D(_MainTex);
+            SAMPLER(sampler_MainTex);
+
             CBUFFER_START(UnityPerMaterial)
+                float4 _MainTex_ST;
                 half4 _BaseColor;
                 half4 _ShadowColor;
                 half4 _SurgeGlowColor;
@@ -111,8 +116,9 @@ Shader "WindWake/SailCloth"
                 half transmit = saturate(-ndotl) * 0.35h;
                 half lit = saturate(directBand + transmit);
 
-                half3 albedo = _BaseColor.rgb * IN.color.rgb;
-                half3 shadowCol = albedo * _ShadowColor.rgb;
+                half3 texCol = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, IN.uv).rgb;
+                half3 albedo = texCol * _BaseColor.rgb;
+                half3 shadowCol = albedo * lerp(half3(1, 1, 1), _ShadowColor.rgb, 0.55h);
                 half3 finalRgb = lerp(shadowCol, albedo * mainLight.color, lit);
 
                 // Crosswind Surge golden border pulse
